@@ -79,25 +79,29 @@ helm upgrade --install event-engine ./charts/stellar-event-engine \
 
 ## Configuration
 
-| Variable                 | Default                               | Description                                                         |
-| ------------------------ | ------------------------------------- | ------------------------------------------------------------------- |
-| `PORT`                   | `3020`                                | HTTP server port                                                    |
-| `NODE_ENV`               | `development`                         | `development`, `test`, or `production`                              |
-| `LOG_LEVEL`              | `info`                                | Pino log level                                                      |
-| `API_KEY`                | _(empty)_                             | Optional `x-api-key` required on mutating endpoints                 |
-| `DB_DRIVER`              | `sqlite`                              | `sqlite` or `postgres` (sync bootstrap currently requires `sqlite`) |
-| `SQLITE_PATH`            | `./data/event-engine.db`              | SQLite database file path                                           |
-| `DATABASE_URL`           | _(empty)_                             | PostgreSQL connection string                                        |
-| `RPC_TESTNET_URLS`       | `https://soroban-testnet.stellar.org` | Comma-separated testnet RPC URLs                                    |
-| `RPC_MAINNET_URLS`       | `https://soroban.stellar.org`         | Comma-separated mainnet RPC URLs                                    |
-| `RPC_FUTURENET_URLS`     | `https://rpc-futurenet.stellar.org`   | Comma-separated futurenet RPC URLs                                  |
-| `POLL_INTERVAL_MS`       | `5000`                                | `getEvents` polling interval (ms)                                   |
-| `MAX_EVENTS_PER_POLL`    | `100`                                 | Max events per RPC poll request                                     |
-| `EVENT_HISTORY_LIMIT`    | `50000`                               | Max archived events retained in SQLite                              |
-| `ALLOW_PRIVATE_WEBHOOKS` | `false`                               | Set `true` only for local webhook testing                           |
-| `WEBHOOK_TIMEOUT_MS`     | `10000`                               | Per-request webhook timeout (ms)                                    |
-| `MAX_DELIVERY_RETRIES`   | `5`                                   | Max retries before moving delivery to DLQ                           |
-| `RETRY_BASE_BACKOFF_MS`  | `5000`                                | Exponential backoff base delay (ms)                                 |
+| Variable                  | Default                               | Description                                                         |
+| ------------------------- | ------------------------------------- | ------------------------------------------------------------------- |
+| `PORT`                    | `3020`                                | HTTP server port                                                    |
+| `NODE_ENV`                | `development`                         | `development`, `test`, or `production`                              |
+| `LOG_LEVEL`               | `info`                                | Pino log level                                                      |
+| `API_KEY`                 | _(empty)_                             | Optional `x-api-key` required on mutating endpoints                 |
+| `DB_DRIVER`               | `sqlite`                              | `sqlite` or `postgres` (sync bootstrap currently requires `sqlite`) |
+| `SQLITE_PATH`             | `./data/event-engine.db`              | SQLite database file path                                           |
+| `DATABASE_URL`            | _(empty)_                             | PostgreSQL connection string                                        |
+| `RPC_TESTNET_URLS`        | `https://soroban-testnet.stellar.org` | Comma-separated testnet RPC URLs                                    |
+| `RPC_MAINNET_URLS`        | `https://soroban.stellar.org`         | Comma-separated mainnet RPC URLs                                    |
+| `RPC_FUTURENET_URLS`      | `https://rpc-futurenet.stellar.org`   | Comma-separated futurenet RPC URLs                                  |
+| `POLL_INTERVAL_MS`        | `5000`                                | `getEvents` polling interval (ms)                                   |
+| `MAX_EVENTS_PER_POLL`     | `100`                                 | Max events per RPC poll request                                     |
+| `EVENT_HISTORY_LIMIT`     | `50000`                               | Max archived events retained in SQLite                              |
+| `ALLOW_PRIVATE_WEBHOOKS`  | `false`                               | Set `true` only for local webhook testing                           |
+| `WEBHOOK_TIMEOUT_MS`      | `10000`                               | Per-request webhook timeout (ms)                                    |
+| `MAX_DELIVERY_RETRIES`    | `5`                                   | Max retries before moving delivery to DLQ                           |
+| `RETRY_BASE_BACKOFF_MS`   | `5000`                                | Exponential backoff base delay (ms)                                 |
+| `REDIS_URL`               | _(empty)_                             | Optional Redis URL (`redis://` / `rediss://`) enabling `redis` sink |
+| `CONFIG_ENCRYPTION_KEY`   | _(empty)_                             | Optional master secret for AES-256-GCM encryption of sink secrets   |
+| `RATE_LIMIT_WINDOW_MS`    | `60000`                               | Rate limiter window in milliseconds                                 |
+| `RATE_LIMIT_MAX_REQUESTS` | `120`                                 | Max requests per IP per window (health probes exempt)               |
 
 ---
 
@@ -105,23 +109,41 @@ helm upgrade --install event-engine ./charts/stellar-event-engine \
 
 Full schema: [`openapi.yaml`](openapi.yaml).
 
-| Method & Path                           | Description                                       |
-| --------------------------------------- | ------------------------------------------------- |
-| `GET /api/v1/health/live`               | Liveness probe                                    |
-| `GET /api/v1/health/ready`              | Readiness probe                                   |
-| `GET /metrics`                          | Prometheus metrics                                |
-| `GET /api/v1/rpc/status`                | Per-network RPC pool health                       |
-| `GET /api/v1/cursors`                   | Current per-network polling cursors               |
-| `GET /api/v1/subscriptions`             | List subscriptions (secrets redacted)             |
-| `POST /api/v1/subscriptions`            | Create subscription (`webhook`, `slack`, `redis`) |
-| `PATCH /api/v1/subscriptions/:id`       | Update subscription                               |
-| `DELETE /api/v1/subscriptions/:id`      | Delete subscription                               |
-| `POST /api/v1/polls/run`                | Trigger immediate `getEvents` poll                |
-| `GET /api/v1/events`                    | Query archived events                             |
-| `POST /api/v1/replays`                  | Replay stored events for a ledger range           |
-| `GET /api/v1/deliveries/dlq`            | Inspect dead-lettered deliveries                  |
-| `POST /api/v1/deliveries/dlq/:id/retry` | Retry a dead-lettered delivery                    |
-| `GET /api/v1/stream/events`             | Live Server-Sent Events (SSE) stream              |
+| Method & Path                           | Description                                            |
+| --------------------------------------- | ------------------------------------------------------ |
+| `GET /api/v1/health/live`               | Liveness probe                                         |
+| `GET /api/v1/health/ready`              | Readiness probe                                        |
+| `GET /metrics`                          | Prometheus metrics                                     |
+| `GET /api/v1/rpc/status`                | Per-network RPC pool health                            |
+| `GET /api/v1/cursors`                   | Current per-network polling cursors                    |
+| `GET /api/v1/subscriptions`             | List subscriptions (secrets redacted)                  |
+| `POST /api/v1/subscriptions`            | Create subscription (`webhook`, `slack`, `redis`)      |
+| `PATCH /api/v1/subscriptions/:id`       | Update subscription                                    |
+| `DELETE /api/v1/subscriptions/:id`      | Delete subscription                                    |
+| `POST /api/v1/subscriptions/:id/test`   | Send synthetic test event to verify sink delivery      |
+| `POST /api/v1/polls/run`                | Trigger immediate `getEvents` poll                     |
+| `GET /api/v1/events`                    | Query archived events                                  |
+| `POST /api/v1/replays`                  | Replay stored events for a ledger range                |
+| `GET /api/v1/deliveries/dlq`            | Inspect dead-lettered deliveries                       |
+| `POST /api/v1/deliveries/dlq/:id/retry` | Retry a dead-lettered delivery                         |
+| `GET /api/v1/stream/events`             | Live Server-Sent Events (SSE) stream                   |
+| `WS /ws/events`                         | Live WebSocket stream (`?network=&contractId=&topic=`) |
+
+---
+
+## CLI Usage
+
+Build first (`pnpm run build`), then run `event-engine`:
+
+```bash
+event-engine health --url http://localhost:3020
+event-engine cursors
+event-engine subscriptions --network testnet
+event-engine events --network testnet --limit 20
+event-engine poll
+event-engine replay --subscription <SUB_ID> --network testnet --start-ledger 100000 --end-ledger 100050
+event-engine dlq
+```
 
 ---
 

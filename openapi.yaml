@@ -88,6 +88,20 @@ paths:
           description: Deleted
         "404":
           description: Not found
+  /api/v1/subscriptions/{id}/test:
+    post:
+      summary: Enqueue and dispatch a synthetic test event for a subscription
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Synthetic test event dispatch summary
+        "404":
+          description: Not found
   /api/v1/polls/run:
     post:
       summary: Trigger an immediate event poll cycle

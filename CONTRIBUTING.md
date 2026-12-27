@@ -37,13 +37,7 @@ pnpm test
 pnpm run build
 pnpm exec tsc -p packages/sdk/tsconfig.json --noEmit
 pnpm exec tsc -p packages/sdk/tsconfig.json
+node --test packages/sdk/test/sdk.test.js
 python3 -m compileall -q packages/python-sdk/stellar_event_engine
+PYTHONPATH=packages/python-sdk python3 -m unittest discover -s packages/python-sdk/tests
 ```
-
-## Good First Issues
-
-- Wire `DB_DRIVER=postgres` into an async bootstrap in `src/index.ts`
-- Add WebSocket `/ws/events` server adapter on top of `EventStreamHub`
-- Wire `ioredis` client factory for `sinkType: "redis"` subscriptions
-- Add rate-limiting middleware (`express-rate-limit`) and `X-Request-Id` correlation
-- Add unit tests for `packages/sdk` and `packages/python-sdk`
