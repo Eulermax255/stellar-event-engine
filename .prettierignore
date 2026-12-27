@@ -1,0 +1,7 @@
+node_modules/
+dist/
+coverage/
+pnpm-lock.yaml
+data/
+charts/stellar-event-engine/templates/
+packages/sdk/dist/
