@@ -10,9 +10,11 @@ import type { EventEngineRepository } from "../db/types";
 import { DeliveryDispatcher } from "../delivery/dispatcher";
 import { matchesEventFilter } from "../matcher/filter";
 import type { RpcPool } from "../rpc/pool";
+import { encryptSinkConfig } from "../security/crypto";
 import { EventStreamHub } from "../stream/hub";
 import { logger } from "../utils/logger";
 import { EventPoller } from "../worker/poller";
+import { createRateLimiter, requestIdMiddleware } from "./middleware";
 
 const networkSchema = z.enum(["testnet", "mainnet", "futurenet"]);
 const eventTypeSchema = z.enum(["contract", "system", "diagnostic", "all"]);
@@ -99,6 +101,7 @@ export function createApp({
       allowPrivateWebhooks: config.ALLOW_PRIVATE_WEBHOOKS,
       webhookTimeoutMs: config.WEBHOOK_TIMEOUT_MS,
       baseBackoffMs: config.RETRY_BASE_BACKOFF_MS,
+      encryptionKey: config.CONFIG_ENCRYPTION_KEY,
     });
   const activePoller =
     poller ??
@@ -133,8 +136,15 @@ export function createApp({
   });
 
   app.disable("x-powered-by");
+  app.use(requestIdMiddleware);
   app.use(helmet());
   app.use(cors());
+  app.use(
+    createRateLimiter({
+      windowMs: config.RATE_LIMIT_WINDOW_MS,
+      maxRequests: config.RATE_LIMIT_MAX_REQUESTS,
+    }),
+  );
   app.use(express.json({ limit: "256kb" }));
   app.use(
     pinoHttp({
@@ -221,7 +231,10 @@ export function createApp({
       return;
     }
     try {
-      const created = repo.createSubscription(parsed.data);
+      const created = repo.createSubscription({
+        ...parsed.data,
+        sinkConfig: encryptSinkConfig(parsed.data.sinkConfig, config.CONFIG_ENCRYPTION_KEY),
+      });
       res.status(201).json({
         success: true,
         data: { ...created, sinkConfig: redactSinkConfig(created.sinkConfig) },
@@ -242,7 +255,13 @@ export function createApp({
       return;
     }
     try {
-      const updated = repo.updateSubscription(String(req.params.id), parsed.data);
+      const updatePayload = parsed.data.sinkConfig
+        ? {
+            ...parsed.data,
+            sinkConfig: encryptSinkConfig(parsed.data.sinkConfig, config.CONFIG_ENCRYPTION_KEY),
+          }
+        : parsed.data;
+      const updated = repo.updateSubscription(String(req.params.id), updatePayload);
       if (!updated) {
         res.status(404).json({ success: false, error: "Subscription not found" });
         return;
@@ -263,6 +282,40 @@ export function createApp({
       return;
     }
     res.status(204).send();
+  });
+
+  app.post("/api/v1/subscriptions/:id/test", requireApiKey, async (req, res, next) => {
+    const sub = repo.getSubscription(String(req.params.id));
+    if (!sub) {
+      res.status(404).json({ success: false, error: "Subscription not found" });
+      return;
+    }
+    try {
+      const syntheticId = `test-${crypto.randomUUID()}`;
+      repo.enqueueDelivery({
+        subscriptionId: sub.id,
+        eventId: syntheticId,
+        maxRetries: 1,
+        payload: {
+          id: syntheticId,
+          network: sub.network,
+          ledger: 0,
+          ledgerClosedAt: new Date().toISOString(),
+          type: "contract",
+          contractId: sub.filter.contractIds?.[0] ?? null,
+          txHash: "synthetic-test-event",
+          topics: ["test", sub.name],
+          topicsXdr: [],
+          data: { message: "Synthetic test event from stellar-event-engine" },
+          dataXdr: "",
+          inSuccessfulContractCall: true,
+        },
+      });
+      const summary = await activeDispatcher.flushDue(10);
+      res.json({ success: true, data: { eventId: syntheticId, ...summary } });
+    } catch (err) {
+      next(err);
+    }
   });
 
   // Events & polling

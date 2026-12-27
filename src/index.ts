@@ -3,8 +3,10 @@ import { env } from "./config/env";
 import { getRpcUrlsForNetwork } from "./config/networks";
 import { SqliteRepository } from "./db/sqlite";
 import { DeliveryDispatcher } from "./delivery/dispatcher";
+import { RespRedisClient } from "./delivery/sinks/redisClient";
 import { RpcPool } from "./rpc/pool";
 import { EventStreamHub } from "./stream/hub";
+import { attachWebSocketServer } from "./stream/wsServer";
 import { logger } from "./utils/logger";
 import { OutboxWorker } from "./worker/outbox";
 import { EventPoller } from "./worker/poller";
@@ -23,10 +25,13 @@ const rpcPool = new RpcPool({
   futurenet: getRpcUrlsForNetwork("futurenet", env),
 });
 const hub = new EventStreamHub();
+const redisClient = env.REDIS_URL ? new RespRedisClient(env.REDIS_URL) : undefined;
 const dispatcher = new DeliveryDispatcher(repo, {
   allowPrivateWebhooks: env.ALLOW_PRIVATE_WEBHOOKS,
   webhookTimeoutMs: env.WEBHOOK_TIMEOUT_MS,
   baseBackoffMs: env.RETRY_BASE_BACKOFF_MS,
+  redisClient,
+  encryptionKey: env.CONFIG_ENCRYPTION_KEY,
 });
 const poller = new EventPoller(repo, rpcPool, hub, {
   intervalMs: env.POLL_INTERVAL_MS,
@@ -48,6 +53,7 @@ const server = app.listen(env.PORT, () => {
     outboxWorker.start();
   }
 });
+attachWebSocketServer(server, hub);
 
 function shutdown(signal: string): void {
   logger.info({ signal }, "Shutting down gracefully");
