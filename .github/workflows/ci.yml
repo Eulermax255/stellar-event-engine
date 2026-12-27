@@ -57,6 +57,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install Python SDK
+        run: pip install -e packages/python-sdk
+
       - name: Compile-check & test Python SDK
         run: python -m compileall -q packages/python-sdk/stellar_event_engine && PYTHONPATH=packages/python-sdk python -m unittest discover -s packages/python-sdk/tests
 
