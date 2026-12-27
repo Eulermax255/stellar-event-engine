@@ -1,0 +1,95 @@
+#!/usr/bin/env node
+import { parseArgs } from "node:util";
+
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    url: { type: "string", default: process.env.EVENT_ENGINE_URL ?? "http://localhost:3020" },
+    "api-key": { type: "string", default: process.env.EVENT_ENGINE_API_KEY ?? "" },
+    network: { type: "string" },
+    contract: { type: "string" },
+    limit: { type: "string" },
+    help: { type: "boolean", short: "h", default: false },
+  },
+});
+
+const command = positionals[0];
+
+function usage(): void {
+  console.log(`Usage: event-engine <command> [options]
+
+Commands:
+  health                 Check /api/v1/health/ready
+  cursors                Inspect per-network polling cursors
+  subscriptions          List event subscriptions (optional --network)
+  events                 Query stored events (optional --network, --contract, --limit)
+  poll                   Trigger POST /api/v1/polls/run
+  dlq                    List dead-lettered deliveries
+
+Options:
+  --url <url>            Service base URL (default: http://localhost:3020)
+  --api-key <key>        API key header value (or EVENT_ENGINE_API_KEY)
+  -h, --help             Show this help`);
+}
+
+async function apiRequest(path: string, init: RequestInit = {}): Promise<unknown> {
+  const baseUrl = String(values.url).replace(/\/+$/, "");
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (values["api-key"]) {
+    headers["x-api-key"] = String(values["api-key"]);
+  }
+  const res = await fetch(`${baseUrl}${path}`, { ...init, headers });
+  const text = await res.text();
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}: ${text}`);
+  }
+  return text ? JSON.parse(text) : null;
+}
+
+async function main(): Promise<void> {
+  if (values.help || !command) {
+    usage();
+    return;
+  }
+
+  let output: unknown;
+  switch (command) {
+    case "health":
+      output = await apiRequest("/api/v1/health/ready");
+      break;
+    case "cursors":
+      output = await apiRequest("/api/v1/cursors");
+      break;
+    case "subscriptions": {
+      const qs = values.network ? `?network=${encodeURIComponent(values.network)}` : "";
+      output = await apiRequest(`/api/v1/subscriptions${qs}`);
+      break;
+    }
+    case "events": {
+      const params = new URLSearchParams();
+      if (values.network) params.set("network", values.network);
+      if (values.contract) params.set("contractId", values.contract);
+      if (values.limit) params.set("limit", values.limit);
+      const qs = params.toString();
+      output = await apiRequest(`/api/v1/events${qs ? `?${qs}` : ""}`);
+      break;
+    }
+    case "poll":
+      output = await apiRequest("/api/v1/polls/run", { method: "POST" });
+      break;
+    case "dlq":
+      output = await apiRequest("/api/v1/deliveries/dlq");
+      break;
+    default:
+      usage();
+      process.exitCode = 1;
+      return;
+  }
+
+  console.log(JSON.stringify(output, null, 2));
+}
+
+main().catch((err: unknown) => {
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exit(1);
+});
