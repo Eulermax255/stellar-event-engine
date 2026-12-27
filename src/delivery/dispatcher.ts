@@ -1,0 +1,99 @@
+import type { EventEngineRepository, Subscription } from "../db/types";
+import { logger } from "../utils/logger";
+import { SlackSink } from "./sinks/slack";
+import { WebhookSink } from "./sinks/webhook";
+import type { EventSink } from "./types";
+
+export interface DispatchSummary {
+  attempted: number;
+  delivered: number;
+  retried: number;
+  deadLettered: number;
+}
+
+export interface DeliveryDispatcherOptions {
+  allowPrivateWebhooks?: boolean;
+  webhookTimeoutMs?: number;
+  baseBackoffMs?: number;
+  customSinks?: Map<string, EventSink>;
+}
+
+function buildSink(subscription: Subscription, options: DeliveryDispatcherOptions): EventSink {
+  switch (subscription.sinkType) {
+    case "webhook":
+      return new WebhookSink({
+        url: String(subscription.sinkConfig.url ?? ""),
+        secret:
+          typeof subscription.sinkConfig.secret === "string"
+            ? subscription.sinkConfig.secret
+            : undefined,
+        allowPrivate: options.allowPrivateWebhooks,
+        timeoutMs: options.webhookTimeoutMs,
+      });
+    case "slack":
+      return new SlackSink({
+        webhookUrl: String(subscription.sinkConfig.webhookUrl ?? ""),
+        allowPrivate: options.allowPrivateWebhooks,
+        timeoutMs: options.webhookTimeoutMs,
+      });
+    case "redis":
+      throw new Error(
+        "Redis sink requires a Redis client registered via customSinks for this subscription",
+      );
+  }
+}
+
+export class DeliveryDispatcher {
+  private readonly baseBackoffMs: number;
+  private readonly customSinks: Map<string, EventSink>;
+
+  constructor(
+    private readonly repo: EventEngineRepository,
+    private readonly options: DeliveryDispatcherOptions = {},
+  ) {
+    this.baseBackoffMs = options.baseBackoffMs ?? 5_000;
+    this.customSinks = options.customSinks ?? new Map();
+  }
+
+  async flushDue(limit = 50): Promise<DispatchSummary> {
+    const summary: DispatchSummary = { attempted: 0, delivered: 0, retried: 0, deadLettered: 0 };
+    const due = this.repo.listDueDeliveries(limit);
+
+    for (const item of due) {
+      summary.attempted += 1;
+      const sub = this.repo.getSubscription(item.subscriptionId);
+      if (!sub || !sub.enabled) {
+        this.repo.markDeliveryFailure(item.id, "Subscription missing or disabled", 0, true);
+        summary.deadLettered += 1;
+        continue;
+      }
+
+      try {
+        const sink = this.customSinks.get(sub.id) ?? buildSink(sub, this.options);
+        await sink.deliver({
+          subscriptionId: sub.id,
+          idempotencyKey: item.idempotencyKey,
+          event: item.payload,
+        });
+        this.repo.markDelivered(item.id);
+        summary.delivered += 1;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Delivery error";
+        const deadLetter = item.attempts + 1 >= item.maxRetries;
+        const backoffMs = this.baseBackoffMs * 2 ** item.attempts;
+        this.repo.markDeliveryFailure(item.id, message, backoffMs, deadLetter);
+        if (deadLetter) {
+          summary.deadLettered += 1;
+          logger.error(
+            { deliveryId: item.id, subscriptionId: sub.id, message },
+            "Delivery dead-lettered",
+          );
+        } else {
+          summary.retried += 1;
+        }
+      }
+    }
+
+    return summary;
+  }
+}
