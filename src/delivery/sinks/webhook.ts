@@ -1,5 +1,5 @@
 import { signWebhookPayload } from "../../security/hmac";
-import { assertSafeWebhookUrl } from "../../security/ssrf";
+import { postJsonSafe } from "../../security/pinnedPost";
 import type { EventDeliveryContext, EventSink } from "../types";
 
 export interface WebhookSinkConfig {
@@ -15,8 +15,6 @@ export class WebhookSink implements EventSink {
   constructor(private readonly config: WebhookSinkConfig) {}
 
   async deliver(context: EventDeliveryContext): Promise<void> {
-    await assertSafeWebhookUrl(this.config.url, this.config.allowPrivate ?? false);
-
     const body = JSON.stringify({
       id: context.event.id,
       subscriptionId: context.subscriptionId,
@@ -34,11 +32,9 @@ export class WebhookSink implements EventSink {
         `sha256=${signWebhookPayload(body, this.config.secret, timestamp)}`;
     }
 
-    const res = await fetch(this.config.url, {
-      method: "POST",
-      headers,
-      body,
-      signal: AbortSignal.timeout(this.config.timeoutMs ?? 10_000),
+    const res = await postJsonSafe(this.config.url, body, headers, {
+      allowPrivate: this.config.allowPrivate,
+      timeoutMs: this.config.timeoutMs,
     });
 
     if (!res.ok) {

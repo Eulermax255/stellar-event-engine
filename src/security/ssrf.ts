@@ -33,16 +33,25 @@ export function isPrivateIp(ip: string): boolean {
   return false;
 }
 
+export interface ResolvedWebhookTarget {
+  url: URL;
+  pinnedIp: string | null;
+}
+
 /**
- * Validate a webhook URL against SSRF targets (loopback, RFC1918, link-local, metadata IPs).
+ * Validate a webhook URL against SSRF targets and return the resolved IP
+ * so callers can pin it and avoid DNS-rebinding TOCTOU races.
  */
-export async function assertSafeWebhookUrl(rawUrl: string, allowPrivate = false): Promise<URL> {
+export async function resolveSafeWebhookUrl(
+  rawUrl: string,
+  allowPrivate = false,
+): Promise<ResolvedWebhookTarget> {
   const parsed = new URL(rawUrl);
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new Error(`Unsupported webhook protocol: ${parsed.protocol}`);
   }
   if (allowPrivate) {
-    return parsed;
+    return { url: parsed, pinnedIp: null };
   }
 
   const hostname = parsed.hostname.replace(/^\[|\]$/g, "");
@@ -54,7 +63,7 @@ export async function assertSafeWebhookUrl(rawUrl: string, allowPrivate = false)
     if (isPrivateIp(hostname)) {
       throw new Error(`Webhook URL resolving to private IP ${hostname} is blocked`);
     }
-    return parsed;
+    return { url: parsed, pinnedIp: hostname };
   }
 
   const records = await dns.lookup(hostname, { all: true });
@@ -66,5 +75,10 @@ export async function assertSafeWebhookUrl(rawUrl: string, allowPrivate = false)
       throw new Error(`Webhook host ${hostname} resolves to private IP ${record.address}`);
     }
   }
-  return parsed;
+  return { url: parsed, pinnedIp: records[0]?.address ?? null };
+}
+
+export async function assertSafeWebhookUrl(rawUrl: string, allowPrivate = false): Promise<URL> {
+  const resolved = await resolveSafeWebhookUrl(rawUrl, allowPrivate);
+  return resolved.url;
 }

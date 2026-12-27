@@ -32,6 +32,7 @@ describe("sinks, hub, and DeliveryDispatcher", () => {
     await new WebhookSink({
       url: "https://93.184.216.34/hook",
       secret: "shh",
+      allowPrivate: true,
     }).deliver({
       subscriptionId: "sub-1",
       idempotencyKey: "sub-1:evt-1",
@@ -41,7 +42,10 @@ describe("sinks, hub, and DeliveryDispatcher", () => {
     expect(headers["X-Event-Idempotency-Key"]).toBe("sub-1:evt-1");
     expect(headers["X-Event-Signature"]).toMatch(/^sha256=/);
 
-    await new SlackSink({ webhookUrl: "https://93.184.216.34/slack" }).deliver({
+    await new SlackSink({
+      webhookUrl: "https://93.184.216.34/slack",
+      allowPrivate: true,
+    }).deliver({
       subscriptionId: "sub-1",
       idempotencyKey: "sub-1:evt-1",
       event: sampleEvent,

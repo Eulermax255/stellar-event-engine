@@ -1,4 +1,4 @@
-import { assertSafeWebhookUrl } from "../../security/ssrf";
+import { postJsonSafe } from "../../security/pinnedPost";
 import type { EventDeliveryContext, EventSink } from "../types";
 
 export interface SlackSinkConfig {
@@ -16,8 +16,6 @@ export class SlackSink implements EventSink {
   constructor(private readonly config: SlackSinkConfig) {}
 
   async deliver(context: EventDeliveryContext): Promise<void> {
-    await assertSafeWebhookUrl(this.config.webhookUrl, this.config.allowPrivate ?? false);
-
     const { event } = context;
     const topicsSummary = event.topics.map((t) => JSON.stringify(t)).join(" / ");
     const text = [
@@ -30,12 +28,12 @@ export class SlackSink implements EventSink {
       .filter(Boolean)
       .join("\n");
 
-    const res = await fetch(this.config.webhookUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, content: text }),
-      signal: AbortSignal.timeout(this.config.timeoutMs ?? 10_000),
-    });
+    const res = await postJsonSafe(
+      this.config.webhookUrl,
+      JSON.stringify({ text, content: text }),
+      { "Content-Type": "application/json" },
+      { allowPrivate: this.config.allowPrivate, timeoutMs: this.config.timeoutMs },
+    );
 
     if (!res.ok) {
       throw new Error(`Slack/Discord webhook failed with HTTP ${res.status}`);
