@@ -40,6 +40,10 @@ const envSchema = z.object({
   WEBHOOK_TIMEOUT_MS: z.coerce.number().int().min(500).max(60000).default(10000),
   MAX_DELIVERY_RETRIES: z.coerce.number().int().min(1).max(20).default(5),
   RETRY_BASE_BACKOFF_MS: z.coerce.number().int().min(100).default(5000),
+  REDIS_URL: z.string().optional().default(""),
+  CONFIG_ENCRYPTION_KEY: z.string().optional().default(""),
+  RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).default(60000),
+  RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().min(1).default(120),
 });
 
 export type EnvConfig = z.infer<typeof envSchema>;

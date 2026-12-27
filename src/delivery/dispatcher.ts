@@ -1,5 +1,7 @@
+import { decryptSinkConfig } from "../security/crypto";
 import type { EventEngineRepository, Subscription } from "../db/types";
 import { logger } from "../utils/logger";
+import { RedisSink, type RedisClientLike } from "./sinks/redis";
 import { SlackSink } from "./sinks/slack";
 import { WebhookSink } from "./sinks/webhook";
 import type { EventSink } from "./types";
@@ -16,30 +18,41 @@ export interface DeliveryDispatcherOptions {
   webhookTimeoutMs?: number;
   baseBackoffMs?: number;
   customSinks?: Map<string, EventSink>;
+  redisClient?: RedisClientLike;
+  encryptionKey?: string;
 }
 
 function buildSink(subscription: Subscription, options: DeliveryDispatcherOptions): EventSink {
+  const cfg = options.encryptionKey
+    ? decryptSinkConfig(subscription.sinkConfig, options.encryptionKey)
+    : subscription.sinkConfig;
+
   switch (subscription.sinkType) {
     case "webhook":
       return new WebhookSink({
-        url: String(subscription.sinkConfig.url ?? ""),
-        secret:
-          typeof subscription.sinkConfig.secret === "string"
-            ? subscription.sinkConfig.secret
-            : undefined,
+        url: String(cfg.url ?? ""),
+        secret: typeof cfg.secret === "string" ? cfg.secret : undefined,
         allowPrivate: options.allowPrivateWebhooks,
         timeoutMs: options.webhookTimeoutMs,
       });
     case "slack":
       return new SlackSink({
-        webhookUrl: String(subscription.sinkConfig.webhookUrl ?? ""),
+        webhookUrl: String(cfg.webhookUrl ?? ""),
         allowPrivate: options.allowPrivateWebhooks,
         timeoutMs: options.webhookTimeoutMs,
       });
-    case "redis":
-      throw new Error(
-        "Redis sink requires a Redis client registered via customSinks for this subscription",
-      );
+    case "redis": {
+      if (!options.redisClient) {
+        throw new Error(
+          "Redis sink requires REDIS_URL or a RedisClientLike registered via customSinks",
+        );
+      }
+      return new RedisSink({
+        client: options.redisClient,
+        channel: String(cfg.channel ?? "soroban:events"),
+        mode: cfg.mode === "stream" ? "stream" : "pubsub",
+      });
+    }
   }
 }
 
