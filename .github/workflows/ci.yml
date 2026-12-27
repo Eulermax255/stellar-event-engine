@@ -45,8 +45,8 @@ jobs:
       - name: Build
         run: pnpm run build
 
-      - name: Build & typecheck TypeScript SDK
-        run: pnpm exec tsc -p packages/sdk/tsconfig.json --noEmit && pnpm exec tsc -p packages/sdk/tsconfig.json
+      - name: Build & test TypeScript SDK
+        run: pnpm exec tsc -p packages/sdk/tsconfig.json --noEmit && pnpm exec tsc -p packages/sdk/tsconfig.json && node --test packages/sdk/test/sdk.test.js
 
   python-sdk:
     runs-on: ubuntu-latest
@@ -57,8 +57,8 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Compile-check Python SDK
-        run: python -m compileall -q packages/python-sdk/stellar_event_engine
+      - name: Compile-check & test Python SDK
+        run: python -m compileall -q packages/python-sdk/stellar_event_engine && PYTHONPATH=packages/python-sdk python -m unittest discover -s packages/python-sdk/tests
 
   helm:
     runs-on: ubuntu-latest
