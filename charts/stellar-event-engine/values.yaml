@@ -1,0 +1,33 @@
+replicaCount: 1
+
+image:
+  repository: ghcr.io/eulermax255/stellar-event-engine
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 3020
+
+persistence:
+  enabled: true
+  size: 2Gi
+  storageClassName: ""
+
+env:
+  NODE_ENV: production
+  LOG_LEVEL: info
+  DB_DRIVER: sqlite
+  SQLITE_PATH: /app/data/event-engine.db
+  POLL_INTERVAL_MS: "5000"
+  ALLOW_PRIVATE_WEBHOOKS: "false"
+
+existingSecret: ""
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi

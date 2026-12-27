@@ -1,0 +1,136 @@
+openapi: 3.1.0
+info:
+  title: Stellar Event Engine API
+  version: 0.1.0
+  description: >
+    Lightweight, self-hostable Soroban Event Webhook & Streaming Engine for Stellar.
+servers:
+  - url: http://localhost:3020
+security:
+  - {}
+  - ApiKeyAuth: []
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: x-api-key
+paths:
+  /api/v1/health/live:
+    get:
+      summary: Liveness probe
+      responses:
+        "200":
+          description: Service is alive
+  /api/v1/health/ready:
+    get:
+      summary: Readiness probe
+      responses:
+        "200":
+          description: Service and database are ready
+        "503":
+          description: Database unavailable
+  /metrics:
+    get:
+      summary: Prometheus metrics
+      responses:
+        "200":
+          description: Prometheus exposition format
+  /api/v1/rpc/status:
+    get:
+      summary: Per-network RPC pool health
+      responses:
+        "200":
+          description: RPC pool health status
+  /api/v1/cursors:
+    get:
+      summary: List per-network polling cursors
+      responses:
+        "200":
+          description: Network cursors
+  /api/v1/subscriptions:
+    get:
+      summary: List event subscriptions (secrets redacted)
+      responses:
+        "200":
+          description: Subscriptions
+    post:
+      summary: Create an event subscription
+      responses:
+        "201":
+          description: Created subscription
+        "400":
+          description: Invalid payload
+  /api/v1/subscriptions/{id}:
+    patch:
+      summary: Update a subscription
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Updated subscription
+        "404":
+          description: Not found
+    delete:
+      summary: Delete a subscription
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Deleted
+        "404":
+          description: Not found
+  /api/v1/polls/run:
+    post:
+      summary: Trigger an immediate event poll cycle
+      responses:
+        "200":
+          description: Poll summary
+  /api/v1/events:
+    get:
+      summary: Query stored Soroban events
+      responses:
+        "200":
+          description: Matching events
+  /api/v1/replays:
+    post:
+      summary: Replay stored events for a ledger range into a subscription
+      responses:
+        "200":
+          description: Replay summary
+        "404":
+          description: Subscription not found
+  /api/v1/deliveries/dlq:
+    get:
+      summary: List dead-lettered deliveries
+      responses:
+        "200":
+          description: DLQ entries
+  /api/v1/deliveries/dlq/{id}/retry:
+    post:
+      summary: Reset a dead-lettered delivery back to pending
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Requeued delivery
+        "404":
+          description: Not found
+  /api/v1/stream/events:
+    get:
+      summary: Live Server-Sent Events stream of matching Soroban events
+      responses:
+        "200":
+          description: text/event-stream

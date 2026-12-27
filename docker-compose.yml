@@ -1,0 +1,15 @@
+services:
+  event-engine:
+    build: .
+    ports:
+      - "3020:3020"
+    env_file:
+      - .env
+    environment:
+      SQLITE_PATH: /app/data/event-engine.db
+    volumes:
+      - event-engine-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  event-engine-data:
