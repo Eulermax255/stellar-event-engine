@@ -9,6 +9,9 @@ const { values, positionals } = parseArgs({
     network: { type: "string" },
     contract: { type: "string" },
     limit: { type: "string" },
+    subscription: { type: "string" },
+    "start-ledger": { type: "string" },
+    "end-ledger": { type: "string" },
     help: { type: "boolean", short: "h", default: false },
   },
 });
@@ -23,6 +26,7 @@ Commands:
   cursors                Inspect per-network polling cursors
   subscriptions          List event subscriptions (optional --network)
   events                 Query stored events (optional --network, --contract, --limit)
+  replay                 Replay stored events (--subscription, --network, --start-ledger, [--end-ledger])
   poll                   Trigger POST /api/v1/polls/run
   dlq                    List dead-lettered deliveries
 
@@ -72,6 +76,24 @@ async function main(): Promise<void> {
       if (values.limit) params.set("limit", values.limit);
       const qs = params.toString();
       output = await apiRequest(`/api/v1/events${qs ? `?${qs}` : ""}`);
+      break;
+    }
+    case "replay": {
+      if (!values.subscription || !values.network || !values["start-ledger"]) {
+        throw new Error("replay requires --subscription, --network, and --start-ledger");
+      }
+      const payload: Record<string, unknown> = {
+        subscriptionId: values.subscription,
+        network: values.network,
+        startLedger: Number(values["start-ledger"]),
+      };
+      if (values["end-ledger"]) {
+        payload.endLedger = Number(values["end-ledger"]);
+      }
+      output = await apiRequest("/api/v1/replays", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
       break;
     }
     case "poll":
