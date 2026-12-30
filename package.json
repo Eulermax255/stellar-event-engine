@@ -27,7 +27,8 @@
     "format:check": "prettier --check .",
     "test": "jest",
     "test:coverage": "jest --coverage",
-    "lint:openapi": "npx --yes @redocly/cli lint openapi.yaml"
+    "lint:openapi": "npx --yes @redocly/cli lint openapi.yaml",
+    "soak:mainnet": "ts-node scripts/mainnet-soak.ts"
   },
   "dependencies": {
     "@stellar/stellar-sdk": "^17.4.0",
@@ -36,9 +37,12 @@
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
     "helmet": "^8.0.0",
+    "ioredis": "^6.2.0",
+    "pg": "^8.23.1",
     "pino": "^10.3.1",
     "pino-http": "^11.0.0",
     "prom-client": "^15.1.0",
+    "ws": "^8.23.4",
     "zod": "^4.6.6"
   },
   "devDependencies": {
@@ -48,7 +52,9 @@
     "@types/express": "^5.0.6",
     "@types/jest": "^30.0.0",
     "@types/node": "^22.0.0",
+    "@types/pg": "^8.23.1",
     "@types/supertest": "^6.0.0",
+    "@types/ws": "^8.18.2",
     "eslint": "^9.39.0",
     "eslint-config-prettier": "^10.1.8",
     "jest": "^30.4.0",

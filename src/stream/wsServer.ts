@@ -1,112 +1,116 @@
 import crypto from "node:crypto";
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
+import { WebSocket, WebSocketServer } from "ws";
 import type { StellarNetwork } from "../config/networks";
 import type { EventStreamHub } from "./hub";
 
-const WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-
-function encodeTextFrame(text: string): Buffer {
-  const payload = Buffer.from(text, "utf8");
-  const len = payload.length;
-  if (len < 126) {
-    const frame = Buffer.allocUnsafe(2 + len);
-    frame[0] = 0x81; // FIN + text
-    frame[1] = len;
-    payload.copy(frame, 2);
-    return frame;
-  }
-  if (len < 65536) {
-    const frame = Buffer.allocUnsafe(4 + len);
-    frame[0] = 0x81;
-    frame[1] = 126;
-    frame.writeUInt16BE(len, 2);
-    payload.copy(frame, 4);
-    return frame;
-  }
-  const frame = Buffer.allocUnsafe(10 + len);
-  frame[0] = 0x81;
-  frame[1] = 127;
-  frame.writeBigUInt64BE(BigInt(len), 2);
-  payload.copy(frame, 10);
-  return frame;
-}
+const MAX_WS_BUFFERED_BYTES = 1_048_576;
+const HEARTBEAT_INTERVAL_MS = 30_000;
 
 function parseNetwork(raw: string | null): StellarNetwork | undefined {
   if (raw === "testnet" || raw === "mainnet" || raw === "futurenet") return raw;
   return undefined;
 }
 
+function safeEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export interface WebSocketServerOptions {
+  apiKey?: string;
+}
+
 /**
- * Attach a lightweight RFC-6455 WebSocket upgrade handler at `/ws/events`
- * backed by `EventStreamHub` (zero external dependencies).
+ * Attach a production-grade `ws` WebSocket server at `/ws/events`
+ * backed by `EventStreamHub` with optional API-key auth, backpressure guard, and heartbeat.
  */
-export function attachWebSocketServer(server: Server, hub: EventStreamHub): void {
-  server.on("upgrade", (req: IncomingMessage, socket: Duplex) => {
+export function attachWebSocketServer(
+  server: Server,
+  hub: EventStreamHub,
+  options: WebSocketServerOptions = {},
+): WebSocketServer {
+  const wss = new WebSocketServer({ noServer: true });
+  const aliveSockets = new WeakMap<WebSocket, boolean>();
+
+  const heartbeat = setInterval(() => {
+    for (const client of wss.clients) {
+      if (aliveSockets.get(client) === false) {
+        client.terminate();
+        continue;
+      }
+      aliveSockets.set(client, false);
+      client.ping();
+    }
+  }, HEARTBEAT_INTERVAL_MS);
+  heartbeat.unref?.();
+
+  wss.on("close", () => {
+    clearInterval(heartbeat);
+  });
+
+  server.on("close", () => {
+    wss.close();
+  });
+
+  server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const parsed = new URL(req.url ?? "/", "http://localhost");
     if (parsed.pathname !== "/ws/events") {
       return;
     }
 
-    const key = req.headers["sec-websocket-key"];
-    if (!key || typeof key !== "string") {
-      socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
-      socket.destroy();
-      return;
+    if (options.apiKey) {
+      const headerVal = req.headers["x-api-key"];
+      const headerKey = typeof headerVal === "string" ? headerVal : "";
+      const queryKey = parsed.searchParams.get("apiKey") ?? "";
+      const provided = headerKey || queryKey;
+      if (!provided || !safeEqual(provided, options.apiKey)) {
+        socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+        socket.destroy();
+        return;
+      }
     }
 
-    const accept = crypto.createHash("sha1").update(`${key}${WS_MAGIC_GUID}`).digest("base64");
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      aliveSockets.set(ws, true);
+      ws.on("pong", () => {
+        aliveSockets.set(ws, true);
+      });
 
-    socket.write(
-      [
-        "HTTP/1.1 101 Switching Protocols",
-        "Upgrade: websocket",
-        "Connection: Upgrade",
-        `Sec-WebSocket-Accept: ${accept}`,
-        "",
-        "",
-      ].join("\r\n"),
-    );
+      const network = parseNetwork(parsed.searchParams.get("network"));
+      const contractId = parsed.searchParams.get("contractId") ?? undefined;
+      const topicParam = parsed.searchParams.get("topic");
+      const topicPattern = topicParam
+        ? topicParam
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : undefined;
 
-    const network = parseNetwork(parsed.searchParams.get("network"));
-    const contractId = parsed.searchParams.get("contractId") ?? undefined;
-    const topicParam = parsed.searchParams.get("topic");
-    const topicPattern = topicParam
-      ? topicParam
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean)
-      : undefined;
+      ws.send(JSON.stringify({ type: "connected" }));
 
-    socket.write(encodeTextFrame(JSON.stringify({ type: "connected" })));
-
-    const unsubscribe = hub.subscribe(
-      (event) => {
-        if (!socket.destroyed) {
-          socket.write(encodeTextFrame(JSON.stringify({ type: "soroban_event", event })));
-        }
-      },
-      {
-        network,
-        filter: {
-          contractIds: contractId ? [contractId] : undefined,
-          topicPattern,
+      const unsubscribe = hub.subscribe(
+        (event) => {
+          if (ws.readyState !== WebSocket.OPEN) return;
+          if (ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) return;
+          ws.send(JSON.stringify({ type: "soroban_event", event }));
         },
-      },
-    );
+        {
+          network,
+          filter: {
+            contractIds: contractId ? [contractId] : undefined,
+            topicPattern,
+          },
+        },
+      );
 
-    socket.on("data", (chunk: Buffer) => {
-      const opcode = (chunk[0] ?? 0) & 0x0f;
-      if (opcode === 0x08) {
-        // close frame
-        socket.end();
-      } else if (opcode === 0x09) {
-        // ping -> pong
-        socket.write(Buffer.from([0x8a, 0x00]));
-      }
+      ws.on("close", unsubscribe);
+      ws.on("error", unsubscribe);
     });
-
-    socket.on("close", unsubscribe);
-    socket.on("error", unsubscribe);
   });
+
+  return wss;
 }

@@ -33,13 +33,13 @@ flowchart LR
 
 ## Features
 
-- **Multi-network RPC failover** — pooled Soroban RPC clients per network with circuit breaking (`src/rpc/pool.ts`).
-- **Recursive `ScVal` decoder** — converts `BigInt`, `Uint8Array`, `Map`, and `Set` safely to JSON while preserving `topicsXdr` and `dataXdr` (`src/decoder/scval.ts`).
+- **Multi-network RPC failover & filter pushdown** — pooled Soroban RPC clients per network with circuit breaking (`src/rpc/pool.ts`), native `getEvents` filter pushdown (`src/matcher/rpcFilter.ts`), multi-page backlog draining, and expired-cursor recovery.
+- **Soroban-native event decoding & enrichment** — recursive `ScVal` decoder (`src/decoder/scval.ts`) plus built-in SEP-41/SAC token enrichment and optional WASM contract-spec ABI decoding (`src/decoder/enricher.ts`), while preserving `topicsXdr` and `dataXdr`.
 - **Structured wildcard filtering** — filter by `contractIds`, event type (`contract`, `system`, `diagnostic`, `all`), and topic patterns (`*` single segment, `**` trailing wildcard) (`src/matcher/filter.ts`).
 - **Reliable delivery & security** — idempotent outbox (`subscriptionId:eventId`), HMAC-SHA256 signing (`X-Event-Signature`, `X-Event-Timestamp`, `X-Event-Idempotency-Key`), DNS/IP SSRF blocking (opt-in `ALLOW_PRIVATE_WEBHOOKS=true` for local dev), exponential backoff, and DLQ retry API.
-- **Multi-sink delivery** — `webhook`, `slack` (Slack/Discord), `redis` (Pub/Sub & Streams via pluggable client), and live Server-Sent Events (`/api/v1/stream/events`).
-- **Cursor checkpointing & replay** — persisted per-network cursors, bounded local event archive, and `POST /api/v1/replays` for ledger-range replay.
-- **Persistence** — zero-config SQLite backend (WAL mode) default + async PostgreSQL adapter (`src/db/postgres.ts`).
+- **Multi-sink delivery** — `webhook`, `slack` (Slack/Discord), `redis` (`ioredis` Pub/Sub & Streams), and live Server-Sent Events (`/api/v1/stream/events`) + `ws` WebSocket (`/ws/events`).
+- **Cursor checkpointing, replay & backfill** — persisted per-network cursors, bounded local event archive, `POST /api/v1/replays`, and `POST /api/v1/backfills` for historical ledger-range backfill from Soroban RPC or Galexie/ledger archives (`ARCHIVE_BASE_URL`).
+- **Persistence** — zero-config SQLite backend (WAL mode) default + full async PostgreSQL adapter (`DB_DRIVER=postgres` via `pg`).
 - **Tooling** — `event-engine` CLI (`src/cli/index.ts`), TypeScript SDK (`packages/sdk`), Python SDK (`packages/python-sdk`), Dockerfile, Docker Compose, and Helm chart (`charts/stellar-event-engine`).
 
 ---
@@ -84,8 +84,8 @@ helm upgrade --install event-engine ./charts/stellar-event-engine \
 | `PORT`                    | `3020`                                | HTTP server port                                                    |
 | `NODE_ENV`                | `development`                         | `development`, `test`, or `production`                              |
 | `LOG_LEVEL`               | `info`                                | Pino log level                                                      |
-| `API_KEY`                 | _(empty)_                             | Optional `x-api-key` required on mutating endpoints                 |
-| `DB_DRIVER`               | `sqlite`                              | `sqlite` or `postgres` (sync bootstrap currently requires `sqlite`) |
+| `API_KEY`                   | _(empty)_                             | Optional `x-api-key` (or `?apiKey=`) required on `/api/v1/*` & `/ws/events` |
+| `DB_DRIVER`                 | `sqlite`                              | `sqlite` or `postgres`                                                      |
 | `SQLITE_PATH`             | `./data/event-engine.db`              | SQLite database file path                                           |
 | `DATABASE_URL`            | _(empty)_                             | PostgreSQL connection string                                        |
 | `RPC_TESTNET_URLS`        | `https://soroban-testnet.stellar.org` | Comma-separated testnet RPC URLs                                    |
@@ -93,7 +93,10 @@ helm upgrade --install event-engine ./charts/stellar-event-engine \
 | `RPC_FUTURENET_URLS`      | `https://rpc-futurenet.stellar.org`   | Comma-separated futurenet RPC URLs                                  |
 | `POLL_INTERVAL_MS`        | `5000`                                | `getEvents` polling interval (ms)                                   |
 | `MAX_EVENTS_PER_POLL`     | `100`                                 | Max events per RPC poll request                                     |
+| `MAX_PAGES_PER_POLL`      | `10`                                  | Max RPC `getEvents` pages drained per poll tick                     |
 | `EVENT_HISTORY_LIMIT`     | `50000`                               | Max archived events retained in SQLite                              |
+| `ENABLE_CONTRACT_SPEC_DECODING` | `true`                            | Decode custom contract events using on-chain WASM ABI specs         |
+| `ARCHIVE_BASE_URL`        | _(empty)_                             | Optional base URL for Galexie/ledger XDR archive backfill           |
 | `ALLOW_PRIVATE_WEBHOOKS`  | `false`                               | Set `true` only for local webhook testing                           |
 | `WEBHOOK_TIMEOUT_MS`      | `10000`                               | Per-request webhook timeout (ms)                                    |
 | `MAX_DELIVERY_RETRIES`    | `5`                                   | Max retries before moving delivery to DLQ                           |
@@ -123,7 +126,8 @@ Full schema: [`openapi.yaml`](openapi.yaml).
 | `POST /api/v1/subscriptions/:id/test`   | Send synthetic test event to verify sink delivery      |
 | `POST /api/v1/polls/run`                | Trigger immediate `getEvents` poll                     |
 | `GET /api/v1/events`                    | Query archived events                                  |
-| `POST /api/v1/replays`                  | Replay stored events for a ledger range                |
+| `POST /api/v1/replays`                  | Replay stored events (or backfill via `source: "rpc" \| "archive"`) |
+| `POST /api/v1/backfills`                | Backfill historical ledger range from Soroban RPC or archive         |
 | `GET /api/v1/deliveries/dlq`            | Inspect dead-lettered deliveries                       |
 | `POST /api/v1/deliveries/dlq/:id/retry` | Retry a dead-lettered delivery                         |
 | `GET /api/v1/stream/events`             | Live Server-Sent Events (SSE) stream                   |
@@ -142,6 +146,7 @@ event-engine subscriptions --network testnet
 event-engine events --network testnet --limit 20
 event-engine poll
 event-engine replay --subscription <SUB_ID> --network testnet --start-ledger 100000 --end-ledger 100050
+event-engine backfill --network mainnet --start-ledger 55000000 --end-ledger 55000100 --source rpc
 event-engine dlq
 ```
 

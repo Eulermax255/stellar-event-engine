@@ -38,7 +38,7 @@ describe("stellar-event-engine API", () => {
       const subId = subRes.body.data.id as string;
 
       // Save an event and replay it into the subscription
-      repo.saveEvent({
+      await repo.saveEvent({
         id: "evt-100",
         network: "testnet",
         ledger: 1000,
@@ -70,11 +70,11 @@ describe("stellar-event-engine API", () => {
       expect(metrics.status).toBe(200);
       expect(metrics.text).toContain("event_engine_subscriptions_total");
     } finally {
-      repo.close();
+      await repo.close();
     }
   });
 
-  it("enforces API key authentication on mutating endpoints", async () => {
+  it("enforces API key authentication on read, stream, and mutating endpoints", async () => {
     const { app, repo } = buildServer("api-secret");
     try {
       const payload = {
@@ -84,7 +84,20 @@ describe("stellar-event-engine API", () => {
         sinkType: "webhook",
         sinkConfig: { url: "https://example.com/hook" },
       };
+      expect((await request(app).get("/api/v1/health/live")).status).toBe(200);
+      expect((await request(app).get("/api/v1/events")).status).toBe(401);
+      expect((await request(app).get("/api/v1/subscriptions")).status).toBe(401);
+      expect((await request(app).get("/api/v1/cursors")).status).toBe(401);
+      expect((await request(app).get("/api/v1/deliveries/dlq")).status).toBe(401);
+      expect((await request(app).get("/api/v1/stream/events")).status).toBe(401);
       expect((await request(app).post("/api/v1/subscriptions").send(payload)).status).toBe(401);
+      expect(
+        (
+          await request(app)
+            .get("/api/v1/events")
+            .set("x-api-key", "api-secret")
+        ).status,
+      ).toBe(200);
       expect(
         (
           await request(app)
@@ -94,7 +107,7 @@ describe("stellar-event-engine API", () => {
         ).status,
       ).toBe(201);
     } finally {
-      repo.close();
+      await repo.close();
     }
   });
 });

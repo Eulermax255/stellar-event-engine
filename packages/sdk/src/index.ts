@@ -94,8 +94,33 @@ export class StellarEventEngineClient {
     network: StellarNetwork;
     startLedger: number;
     endLedger?: number;
+    source?: "local" | "rpc" | "archive";
   }) {
-    return this.request<{ scanned: number; enqueued: number }>("/api/v1/replays", {
+    return this.request<{ scanned: number; enqueued: number; ingested?: number; pages?: number }>(
+      "/api/v1/replays",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  backfill(input: {
+    network: StellarNetwork;
+    startLedger: number;
+    endLedger: number;
+    subscriptionId?: string;
+    contractIds?: string[];
+    source?: "rpc" | "archive";
+    limit?: number;
+  }) {
+    return this.request<{
+      source: "rpc" | "archive";
+      scanned: number;
+      ingested: number;
+      enqueued: number;
+      pages: number;
+    }>("/api/v1/backfills", {
       method: "POST",
       body: JSON.stringify(input),
     });

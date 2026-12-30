@@ -14,6 +14,13 @@ export interface EventFilter {
   topicPattern?: string[];
 }
 
+export interface EnrichedEvent {
+  standard: "sep41" | "contract_spec";
+  eventName: string;
+  asset?: { raw: string; code: string; issuer: string | null };
+  fields: Record<string, unknown>;
+}
+
 export interface NormalizedEvent {
   id: string;
   network: StellarNetwork;
@@ -27,6 +34,7 @@ export interface NormalizedEvent {
   data: unknown;
   dataXdr: string;
   inSuccessfulContractCall: boolean;
+  enriched?: EnrichedEvent | null;
 }
 
 export interface Subscription {
@@ -83,22 +91,28 @@ export interface QueryEventsFilter {
 }
 
 export interface EventEngineRepository {
+  migrate?(): Promise<void>;
+
   // Subscriptions
-  createSubscription(input: CreateSubscriptionInput): Subscription;
-  getSubscription(id: string): Subscription | null;
-  listSubscriptions(network?: StellarNetwork): Subscription[];
-  updateSubscription(id: string, input: UpdateSubscriptionInput): Subscription | null;
-  deleteSubscription(id: string): boolean;
+  createSubscription(input: CreateSubscriptionInput): Promise<Subscription>;
+  getSubscription(id: string): Promise<Subscription | null>;
+  listSubscriptions(network?: StellarNetwork): Promise<Subscription[]>;
+  updateSubscription(id: string, input: UpdateSubscriptionInput): Promise<Subscription | null>;
+  deleteSubscription(id: string): Promise<boolean>;
 
   // Cursors
-  getCursor(network: StellarNetwork): NetworkCursor | null;
-  setCursor(network: StellarNetwork, lastLedger: number, pagingToken: string | null): NetworkCursor;
-  listCursors(): NetworkCursor[];
+  getCursor(network: StellarNetwork): Promise<NetworkCursor | null>;
+  setCursor(
+    network: StellarNetwork,
+    lastLedger: number,
+    pagingToken: string | null,
+  ): Promise<NetworkCursor>;
+  listCursors(): Promise<NetworkCursor[]>;
 
   // Event history archive
-  saveEvent(event: NormalizedEvent): boolean;
-  listEvents(filter?: QueryEventsFilter): NormalizedEvent[];
-  pruneEvents(maxRows: number): number;
+  saveEvent(event: NormalizedEvent): Promise<boolean>;
+  listEvents(filter?: QueryEventsFilter): Promise<NormalizedEvent[]>;
+  pruneEvents(maxRows: number): Promise<number>;
 
   // Outbox & DLQ
   enqueueDelivery(input: {
@@ -106,19 +120,19 @@ export interface EventEngineRepository {
     eventId: string;
     payload: NormalizedEvent;
     maxRetries: number;
-  }): DeliveryOutboxEntry | null;
-  listDueDeliveries(limit?: number): DeliveryOutboxEntry[];
-  markDelivered(id: string): void;
+  }): Promise<DeliveryOutboxEntry | null>;
+  listDueDeliveries(limit?: number): Promise<DeliveryOutboxEntry[]>;
+  markDelivered(id: string): Promise<void>;
   markDeliveryFailure(
     id: string,
     errorMessage: string,
     backoffMs: number,
     deadLetter: boolean,
-  ): void;
-  listDeadLetterDeliveries(limit?: number): DeliveryOutboxEntry[];
-  retryDeadLetterDelivery(id: string): DeliveryOutboxEntry | null;
+  ): Promise<void>;
+  listDeadLetterDeliveries(limit?: number): Promise<DeliveryOutboxEntry[]>;
+  retryDeadLetterDelivery(id: string): Promise<DeliveryOutboxEntry | null>;
 
   // Lifecycle
-  ping(): boolean;
-  close(): void;
+  ping(): Promise<boolean>;
+  close(): Promise<void>;
 }

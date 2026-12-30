@@ -96,12 +96,38 @@ class StellarEventEngineClient:
         network: str,
         start_ledger: int,
         end_ledger: int | None = None,
+        source: str = "local",
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "subscriptionId": subscription_id,
             "network": network,
             "startLedger": start_ledger,
+            "source": source,
         }
         if end_ledger is not None:
             payload["endLedger"] = end_ledger
         return self._unwrap(self._client.post("/api/v1/replays", json=payload))  # type: ignore[no-any-return]
+
+    def backfill(
+        self,
+        network: str,
+        start_ledger: int,
+        end_ledger: int,
+        subscription_id: str | None = None,
+        contract_ids: list[str] | None = None,
+        source: str = "rpc",
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "network": network,
+            "startLedger": start_ledger,
+            "endLedger": end_ledger,
+            "source": source,
+        }
+        if subscription_id is not None:
+            payload["subscriptionId"] = subscription_id
+        if contract_ids is not None:
+            payload["contractIds"] = contract_ids
+        if limit is not None:
+            payload["limit"] = limit
+        return self._unwrap(self._client.post("/api/v1/backfills", json=payload))  # type: ignore[no-any-return]

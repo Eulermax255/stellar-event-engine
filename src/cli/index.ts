@@ -12,6 +12,7 @@ const { values, positionals } = parseArgs({
     subscription: { type: "string" },
     "start-ledger": { type: "string" },
     "end-ledger": { type: "string" },
+    source: { type: "string" },
     help: { type: "boolean", short: "h", default: false },
   },
 });
@@ -26,7 +27,8 @@ Commands:
   cursors                Inspect per-network polling cursors
   subscriptions          List event subscriptions (optional --network)
   events                 Query stored events (optional --network, --contract, --limit)
-  replay                 Replay stored events (--subscription, --network, --start-ledger, [--end-ledger])
+  replay                 Replay events (--subscription, --network, --start-ledger, [--end-ledger], [--source local|rpc|archive])
+  backfill               Backfill ledger range from RPC or archive (--network, --start-ledger, --end-ledger, [--subscription], [--contract], [--source rpc|archive])
   poll                   Trigger POST /api/v1/polls/run
   dlq                    List dead-lettered deliveries
 
@@ -90,7 +92,29 @@ async function main(): Promise<void> {
       if (values["end-ledger"]) {
         payload.endLedger = Number(values["end-ledger"]);
       }
+      if (values.source) {
+        payload.source = values.source;
+      }
       output = await apiRequest("/api/v1/replays", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      break;
+    }
+    case "backfill": {
+      if (!values.network || !values["start-ledger"] || !values["end-ledger"]) {
+        throw new Error("backfill requires --network, --start-ledger, and --end-ledger");
+      }
+      const payload: Record<string, unknown> = {
+        network: values.network,
+        startLedger: Number(values["start-ledger"]),
+        endLedger: Number(values["end-ledger"]),
+        source: values.source ?? "rpc",
+      };
+      if (values.subscription) payload.subscriptionId = values.subscription;
+      if (values.contract) payload.contractIds = [values.contract];
+      if (values.limit) payload.limit = Number(values.limit);
+      output = await apiRequest("/api/v1/backfills", {
         method: "POST",
         body: JSON.stringify(payload),
       });

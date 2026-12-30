@@ -79,7 +79,7 @@ describe("sinks, hub, and DeliveryDispatcher", () => {
   it("enforces idempotency and moves exhausted deliveries to DLQ", async () => {
     const repo = new SqliteRepository(":memory:");
     try {
-      const sub = repo.createSubscription({
+      const sub = await repo.createSubscription({
         name: "failing-hook",
         network: "testnet",
         filter: {},
@@ -88,7 +88,7 @@ describe("sinks, hub, and DeliveryDispatcher", () => {
       });
 
       expect(
-        repo.enqueueDelivery({
+        await repo.enqueueDelivery({
           subscriptionId: sub.id,
           eventId: sampleEvent.id,
           payload: sampleEvent,
@@ -97,7 +97,7 @@ describe("sinks, hub, and DeliveryDispatcher", () => {
       ).not.toBeNull();
       // Duplicate idempotency key ignored
       expect(
-        repo.enqueueDelivery({
+        await repo.enqueueDelivery({
           subscriptionId: sub.id,
           eventId: sampleEvent.id,
           payload: sampleEvent,
@@ -130,9 +130,9 @@ describe("sinks, hub, and DeliveryDispatcher", () => {
         retried: 0,
         deadLettered: 1,
       });
-      expect(repo.listDeadLetterDeliveries()).toHaveLength(1);
+      expect(await repo.listDeadLetterDeliveries()).toHaveLength(1);
     } finally {
-      repo.close();
+      await repo.close();
     }
   });
 

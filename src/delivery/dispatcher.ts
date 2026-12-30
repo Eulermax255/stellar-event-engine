@@ -70,13 +70,13 @@ export class DeliveryDispatcher {
 
   async flushDue(limit = 50): Promise<DispatchSummary> {
     const summary: DispatchSummary = { attempted: 0, delivered: 0, retried: 0, deadLettered: 0 };
-    const due = this.repo.listDueDeliveries(limit);
+    const due = await this.repo.listDueDeliveries(limit);
 
     for (const item of due) {
       summary.attempted += 1;
-      const sub = this.repo.getSubscription(item.subscriptionId);
+      const sub = await this.repo.getSubscription(item.subscriptionId);
       if (!sub || !sub.enabled) {
-        this.repo.markDeliveryFailure(item.id, "Subscription missing or disabled", 0, true);
+        await this.repo.markDeliveryFailure(item.id, "Subscription missing or disabled", 0, true);
         summary.deadLettered += 1;
         continue;
       }
@@ -88,13 +88,13 @@ export class DeliveryDispatcher {
           idempotencyKey: item.idempotencyKey,
           event: item.payload,
         });
-        this.repo.markDelivered(item.id);
+        await this.repo.markDelivered(item.id);
         summary.delivered += 1;
       } catch (err) {
         const message = err instanceof Error ? err.message : "Delivery error";
         const deadLetter = item.attempts + 1 >= item.maxRetries;
         const backoffMs = this.baseBackoffMs * 2 ** item.attempts;
-        this.repo.markDeliveryFailure(item.id, message, backoffMs, deadLetter);
+        await this.repo.markDeliveryFailure(item.id, message, backoffMs, deadLetter);
         if (deadLetter) {
           summary.deadLettered += 1;
           logger.error(

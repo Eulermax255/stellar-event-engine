@@ -116,10 +116,20 @@ paths:
           description: Matching events
   /api/v1/replays:
     post:
-      summary: Replay stored events for a ledger range into a subscription
+      summary: Replay stored events (or backfill from rpc/archive) into a subscription
       responses:
         "200":
           description: Replay summary
+        "404":
+          description: Subscription not found
+  /api/v1/backfills:
+    post:
+      summary: Backfill historical Soroban events from RPC or ledger archive
+      responses:
+        "200":
+          description: Backfill summary
+        "400":
+          description: Invalid payload or archive not configured
         "404":
           description: Subscription not found
   /api/v1/deliveries/dlq:

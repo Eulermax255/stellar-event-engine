@@ -6,6 +6,7 @@ import type { StellarNetwork } from "../config/networks";
 import type {
   CreateSubscriptionInput,
   DeliveryOutboxEntry,
+  EnrichedEvent,
   EventEngineRepository,
   EventFilter,
   NetworkCursor,
@@ -47,6 +48,7 @@ interface EventRow {
   data_json: string;
   data_xdr: string;
   in_successful_contract_call: number;
+  enriched_json: string | null;
 }
 
 interface OutboxRow {
@@ -101,6 +103,7 @@ function mapEvent(row: EventRow): NormalizedEvent {
     data: JSON.parse(row.data_json) as unknown,
     dataXdr: row.data_xdr,
     inSuccessfulContractCall: row.in_successful_contract_call === 1,
+    enriched: row.enriched_json ? (JSON.parse(row.enriched_json) as EnrichedEvent) : null,
   };
 }
 
@@ -131,10 +134,14 @@ export class SqliteRepository implements EventEngineRepository {
     this.db = new Database(dbPath);
     this.db.pragma("journal_mode = WAL");
     this.db.pragma("foreign_keys = ON");
-    this.migrate();
+    this.migrateSync();
   }
 
-  private migrate(): void {
+  async migrate(): Promise<void> {
+    this.migrateSync();
+  }
+
+  private migrateSync(): void {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS subscriptions (
         id TEXT PRIMARY KEY,
@@ -169,7 +176,8 @@ export class SqliteRepository implements EventEngineRepository {
         topics_xdr_json TEXT NOT NULL,
         data_json TEXT NOT NULL,
         data_xdr TEXT NOT NULL,
-        in_successful_contract_call INTEGER NOT NULL DEFAULT 1
+        in_successful_contract_call INTEGER NOT NULL DEFAULT 1,
+        enriched_json TEXT
       );
 
       CREATE INDEX IF NOT EXISTS idx_events_net_ledger ON events(network, ledger DESC);
@@ -192,9 +200,14 @@ export class SqliteRepository implements EventEngineRepository {
 
       CREATE INDEX IF NOT EXISTS idx_outbox_status_retry ON delivery_outbox(status, next_retry_at);
     `);
+
+    const columns = this.db.prepare("PRAGMA table_info(events)").all() as Array<{ name: string }>;
+    if (!columns.some((c) => c.name === "enriched_json")) {
+      this.db.exec("ALTER TABLE events ADD COLUMN enriched_json TEXT");
+    }
   }
 
-  createSubscription(input: CreateSubscriptionInput): Subscription {
+  async createSubscription(input: CreateSubscriptionInput): Promise<Subscription> {
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
     this.db
@@ -214,18 +227,19 @@ export class SqliteRepository implements EventEngineRepository {
         now,
         now,
       );
-    const created = this.getSubscription(id);
+    const created = await this.getSubscription(id);
     if (!created) throw new Error("Failed to read back created subscription");
     return created;
   }
 
-  getSubscription(id: string): Subscription | null {
+  async getSubscription(id: string): Promise<Subscription | null> {
     const row = this.db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(id) as
-      SubscriptionRow | undefined;
+      | SubscriptionRow
+      | undefined;
     return row ? mapSubscription(row) : null;
   }
 
-  listSubscriptions(network?: StellarNetwork): Subscription[] {
+  async listSubscriptions(network?: StellarNetwork): Promise<Subscription[]> {
     const rows = network
       ? (this.db
           .prepare("SELECT * FROM subscriptions WHERE network = ? ORDER BY created_at DESC")
@@ -236,8 +250,8 @@ export class SqliteRepository implements EventEngineRepository {
     return rows.map(mapSubscription);
   }
 
-  updateSubscription(id: string, input: UpdateSubscriptionInput): Subscription | null {
-    const existing = this.getSubscription(id);
+  async updateSubscription(id: string, input: UpdateSubscriptionInput): Promise<Subscription | null> {
+    const existing = await this.getSubscription(id);
     if (!existing) return null;
     const now = new Date().toISOString();
     this.db
@@ -260,21 +274,22 @@ export class SqliteRepository implements EventEngineRepository {
     return this.getSubscription(id);
   }
 
-  deleteSubscription(id: string): boolean {
+  async deleteSubscription(id: string): Promise<boolean> {
     return this.db.prepare("DELETE FROM subscriptions WHERE id = ?").run(id).changes > 0;
   }
 
-  getCursor(network: StellarNetwork): NetworkCursor | null {
+  async getCursor(network: StellarNetwork): Promise<NetworkCursor | null> {
     const row = this.db.prepare("SELECT * FROM cursors WHERE network = ?").get(network) as
-      CursorRow | undefined;
+      | CursorRow
+      | undefined;
     return row ? mapCursor(row) : null;
   }
 
-  setCursor(
+  async setCursor(
     network: StellarNetwork,
     lastLedger: number,
     pagingToken: string | null,
-  ): NetworkCursor {
+  ): Promise<NetworkCursor> {
     const updatedAt = new Date().toISOString();
     this.db
       .prepare(
@@ -289,18 +304,19 @@ export class SqliteRepository implements EventEngineRepository {
     return { network, lastLedger, pagingToken, updatedAt };
   }
 
-  listCursors(): NetworkCursor[] {
+  async listCursors(): Promise<NetworkCursor[]> {
     const rows = this.db.prepare("SELECT * FROM cursors ORDER BY network ASC").all() as CursorRow[];
     return rows.map(mapCursor);
   }
 
-  saveEvent(event: NormalizedEvent): boolean {
+  async saveEvent(event: NormalizedEvent): Promise<boolean> {
     const res = this.db
       .prepare(
         `INSERT OR IGNORE INTO events (
           id, network, ledger, ledger_closed_at, type, contract_id, tx_hash,
-          topics_json, topics_xdr_json, data_json, data_xdr, in_successful_contract_call
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          topics_json, topics_xdr_json, data_json, data_xdr, in_successful_contract_call,
+          enriched_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         event.id,
@@ -315,11 +331,12 @@ export class SqliteRepository implements EventEngineRepository {
         JSON.stringify(event.data),
         event.dataXdr,
         event.inSuccessfulContractCall ? 1 : 0,
+        event.enriched ? JSON.stringify(event.enriched) : null,
       );
     return res.changes > 0;
   }
 
-  listEvents(filter: QueryEventsFilter = {}): NormalizedEvent[] {
+  async listEvents(filter: QueryEventsFilter = {}): Promise<NormalizedEvent[]> {
     const clauses: string[] = [];
     const params: unknown[] = [];
 
@@ -348,7 +365,7 @@ export class SqliteRepository implements EventEngineRepository {
     return rows.map(mapEvent);
   }
 
-  pruneEvents(maxRows: number): number {
+  async pruneEvents(maxRows: number): Promise<number> {
     const countRow = this.db.prepare("SELECT COUNT(*) AS cnt FROM events").get() as { cnt: number };
     const excess = countRow.cnt - maxRows;
     if (excess <= 0) return 0;
@@ -362,12 +379,12 @@ export class SqliteRepository implements EventEngineRepository {
     return res.changes;
   }
 
-  enqueueDelivery(input: {
+  async enqueueDelivery(input: {
     subscriptionId: string;
     eventId: string;
     payload: NormalizedEvent;
     maxRetries: number;
-  }): DeliveryOutboxEntry | null {
+  }): Promise<DeliveryOutboxEntry | null> {
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
     const idempotencyKey = `${input.subscriptionId}:${input.eventId}`;
@@ -394,7 +411,7 @@ export class SqliteRepository implements EventEngineRepository {
     return mapOutbox(row);
   }
 
-  listDueDeliveries(limit = 50): DeliveryOutboxEntry[] {
+  async listDueDeliveries(limit = 50): Promise<DeliveryOutboxEntry[]> {
     const now = new Date().toISOString();
     const rows = this.db
       .prepare(
@@ -406,7 +423,7 @@ export class SqliteRepository implements EventEngineRepository {
     return rows.map(mapOutbox);
   }
 
-  markDelivered(id: string): void {
+  async markDelivered(id: string): Promise<void> {
     const now = new Date().toISOString();
     this.db
       .prepare(
@@ -417,12 +434,12 @@ export class SqliteRepository implements EventEngineRepository {
       .run(now, id);
   }
 
-  markDeliveryFailure(
+  async markDeliveryFailure(
     id: string,
     errorMessage: string,
     backoffMs: number,
     deadLetter: boolean,
-  ): void {
+  ): Promise<void> {
     const now = Date.now();
     this.db
       .prepare(
@@ -439,7 +456,7 @@ export class SqliteRepository implements EventEngineRepository {
       );
   }
 
-  listDeadLetterDeliveries(limit = 50): DeliveryOutboxEntry[] {
+  async listDeadLetterDeliveries(limit = 50): Promise<DeliveryOutboxEntry[]> {
     const rows = this.db
       .prepare(
         `SELECT * FROM delivery_outbox
@@ -450,7 +467,7 @@ export class SqliteRepository implements EventEngineRepository {
     return rows.map(mapOutbox);
   }
 
-  retryDeadLetterDelivery(id: string): DeliveryOutboxEntry | null {
+  async retryDeadLetterDelivery(id: string): Promise<DeliveryOutboxEntry | null> {
     const now = new Date().toISOString();
     const res = this.db
       .prepare(
@@ -464,12 +481,12 @@ export class SqliteRepository implements EventEngineRepository {
     return mapOutbox(row);
   }
 
-  ping(): boolean {
+  async ping(): Promise<boolean> {
     const row = this.db.prepare("SELECT 1 AS ok").get() as { ok: number } | undefined;
     return row?.ok === 1;
   }
 
-  close(): void {
+  async close(): Promise<void> {
     this.db.close();
   }
 }

@@ -41,4 +41,23 @@ export class EventStreamHub {
   getSubscriberCount(): number {
     return this.subscribers.size;
   }
+
+  hasSubscribersForNetwork(network: NormalizedEvent["network"]): boolean {
+    for (const sub of this.subscribers) {
+      if (!sub.network || sub.network === network) return true;
+    }
+    return false;
+  }
+
+  hasUnfilteredSubscribersForNetwork(network: NormalizedEvent["network"]): boolean {
+    for (const sub of this.subscribers) {
+      if (sub.network && sub.network !== network) continue;
+      const hasContracts = Boolean(sub.filter.contractIds && sub.filter.contractIds.length > 0);
+      const hasTopics = Boolean(sub.filter.topicPattern && sub.filter.topicPattern.length > 0);
+      if (!hasContracts && !hasTopics) {
+        return true;
+      }
+    }
+    return false;
+  }
 }

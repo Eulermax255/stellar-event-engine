@@ -6,6 +6,7 @@ import pinoHttp from "pino-http";
 import client from "prom-client";
 import { z } from "zod";
 import type { EnvConfig } from "../config/env";
+import { EventEnricher } from "../decoder/enricher";
 import type { EventEngineRepository } from "../db/types";
 import { DeliveryDispatcher } from "../delivery/dispatcher";
 import { matchesEventFilter } from "../matcher/filter";
@@ -13,6 +14,7 @@ import type { RpcPool } from "../rpc/pool";
 import { encryptSinkConfig } from "../security/crypto";
 import { EventStreamHub } from "../stream/hub";
 import { logger } from "../utils/logger";
+import { EventBackfiller } from "../worker/backfill";
 import { EventPoller } from "../worker/poller";
 import { createRateLimiter, requestIdMiddleware } from "./middleware";
 
@@ -57,6 +59,19 @@ const replaySchema = z
     startLedger: z.number().int().positive(),
     endLedger: z.number().int().positive().optional(),
     limit: z.number().int().min(1).max(500).optional(),
+    source: z.enum(["local", "rpc", "archive"]).default("local"),
+  })
+  .strict();
+
+const backfillSchema = z
+  .object({
+    network: networkSchema,
+    startLedger: z.number().int().positive(),
+    endLedger: z.number().int().positive(),
+    subscriptionId: z.string().uuid().optional(),
+    contractIds: z.array(z.string().min(1)).max(5).optional(),
+    source: z.enum(["rpc", "archive"]).default("rpc"),
+    limit: z.number().int().min(1).max(2000).optional(),
   })
   .strict();
 
@@ -84,6 +99,8 @@ export interface AppDependencies {
   hub?: EventStreamHub;
   poller?: EventPoller;
   dispatcher?: DeliveryDispatcher;
+  enricher?: EventEnricher;
+  backfiller?: EventBackfiller;
 }
 
 export function createApp({
@@ -93,8 +110,15 @@ export function createApp({
   hub,
   poller,
   dispatcher,
+  enricher,
+  backfiller,
 }: AppDependencies): express.Express {
   const activeHub = hub ?? new EventStreamHub();
+  const activeEnricher =
+    enricher ??
+    new EventEnricher(rpcPool, {
+      enableContractSpec: config.ENABLE_CONTRACT_SPEC_DECODING,
+    });
   const activeDispatcher =
     dispatcher ??
     new DeliveryDispatcher(repo, {
@@ -102,14 +126,6 @@ export function createApp({
       webhookTimeoutMs: config.WEBHOOK_TIMEOUT_MS,
       baseBackoffMs: config.RETRY_BASE_BACKOFF_MS,
       encryptionKey: config.CONFIG_ENCRYPTION_KEY,
-    });
-  const activePoller =
-    poller ??
-    new EventPoller(repo, rpcPool, activeHub, {
-      intervalMs: config.POLL_INTERVAL_MS,
-      maxEventsPerPoll: config.MAX_EVENTS_PER_POLL,
-      historyLimit: config.EVENT_HISTORY_LIMIT,
-      maxDeliveryRetries: config.MAX_DELIVERY_RETRIES,
     });
 
   const app = express();
@@ -135,6 +151,34 @@ export function createApp({
     registers: [registry],
   });
 
+  const cursorResetsCounter = new client.Counter({
+    name: "event_engine_cursor_resets_total",
+    help: "Total number of expired Soroban RPC cursor resets",
+    labelNames: ["network"] as const,
+    registers: [registry],
+  });
+
+  const activePoller =
+    poller ??
+    new EventPoller(repo, rpcPool, activeHub, {
+      intervalMs: config.POLL_INTERVAL_MS,
+      maxEventsPerPoll: config.MAX_EVENTS_PER_POLL,
+      maxPagesPerPoll: config.MAX_PAGES_PER_POLL,
+      historyLimit: config.EVENT_HISTORY_LIMIT,
+      maxDeliveryRetries: config.MAX_DELIVERY_RETRIES,
+      enricher: activeEnricher,
+      onCursorReset: (network) => cursorResetsCounter.inc({ network }),
+    });
+
+  const activeBackfiller =
+    backfiller ??
+    new EventBackfiller(repo, rpcPool, {
+      enricher: activeEnricher,
+      archiveBaseUrl: config.ARCHIVE_BASE_URL,
+      allowPrivateUrls: config.ALLOW_PRIVATE_WEBHOOKS,
+      maxDeliveryRetries: config.MAX_DELIVERY_RETRIES,
+    });
+
   app.disable("x-powered-by");
   app.use(requestIdMiddleware);
   app.use(helmet());
@@ -159,68 +203,87 @@ export function createApp({
       return;
     }
     const headerKey = req.header("x-api-key") ?? "";
-    if (!headerKey || !safeEqual(headerKey, config.API_KEY)) {
+    const queryKey = typeof req.query.apiKey === "string" ? req.query.apiKey : "";
+    const provided = headerKey || queryKey;
+    if (!provided || !safeEqual(provided, config.API_KEY)) {
       res.status(401).json({ success: false, error: "Unauthorized" });
       return;
     }
     next();
   };
 
-  // Health & observability
+  // Health & observability (kept open for Kubernetes/Prometheus probes)
   app.get("/api/v1/health/live", (_req, res) => {
     res.json({ status: "ok", timestamp: new Date().toISOString() });
   });
 
-  app.get("/api/v1/health/ready", (_req, res) => {
-    const dbOk = repo.ping();
-    res.status(dbOk ? 200 : 503).json({
-      status: dbOk ? "ready" : "degraded",
-      checks: { database: dbOk ? "ok" : "error" },
-      timestamp: new Date().toISOString(),
-    });
+  app.get("/api/v1/health/ready", async (_req, res, next) => {
+    try {
+      const dbOk = await repo.ping();
+      res.status(dbOk ? 200 : 503).json({
+        status: dbOk ? "ready" : "degraded",
+        checks: { database: dbOk ? "ok" : "error" },
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err) {
+      next(err);
+    }
   });
 
-  app.get("/metrics", async (_req, res) => {
-    subsGauge.reset();
-    const subs = repo.listSubscriptions();
-    const counts = new Map<string, number>();
-    for (const sub of subs) {
-      const key = `${sub.network}:${sub.sinkType}`;
-      counts.set(key, (counts.get(key) ?? 0) + 1);
+  app.get("/metrics", async (_req, res, next) => {
+    try {
+      subsGauge.reset();
+      const subs = await repo.listSubscriptions();
+      const counts = new Map<string, number>();
+      for (const sub of subs) {
+        const key = `${sub.network}:${sub.sinkType}`;
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+      for (const [key, count] of counts) {
+        const [network = "unknown", sinkType = "unknown"] = key.split(":");
+        subsGauge.set({ network, sink_type: sinkType }, count);
+      }
+      const dlq = await repo.listDeadLetterDeliveries(500);
+      dlqGauge.set(dlq.length);
+      sseSubscribersGauge.set(activeHub.getSubscriberCount());
+      res.set("Content-Type", registry.contentType);
+      res.send(await registry.metrics());
+    } catch (err) {
+      next(err);
     }
-    for (const [key, count] of counts) {
-      const [network = "unknown", sinkType = "unknown"] = key.split(":");
-      subsGauge.set({ network, sink_type: sinkType }, count);
-    }
-    dlqGauge.set(repo.listDeadLetterDeliveries(500).length);
-    sseSubscribersGauge.set(activeHub.getSubscriberCount());
-    res.set("Content-Type", registry.contentType);
-    res.send(await registry.metrics());
   });
 
-  app.get("/api/v1/rpc/status", (_req, res) => {
+  app.get("/api/v1/rpc/status", requireApiKey, (_req, res) => {
     res.json({ success: true, data: rpcPool.getStatus() });
   });
 
-  app.get("/api/v1/cursors", (_req, res) => {
-    res.json({ success: true, data: repo.listCursors() });
+  app.get("/api/v1/cursors", requireApiKey, async (_req, res, next) => {
+    try {
+      res.json({ success: true, data: await repo.listCursors() });
+    } catch (err) {
+      next(err);
+    }
   });
 
   // Subscriptions
-  app.get("/api/v1/subscriptions", (req, res) => {
+  app.get("/api/v1/subscriptions", requireApiKey, async (req, res, next) => {
     const netParsed = req.query.network ? networkSchema.safeParse(req.query.network) : null;
     if (netParsed && !netParsed.success) {
       res.status(400).json({ success: false, error: "Invalid network filter" });
       return;
     }
-    const subs = repo.listSubscriptions(netParsed?.data).map((s) => ({
-      ...s,
-      sinkConfig: redactSinkConfig(s.sinkConfig),
-    }));
-    res.json({ success: true, data: subs });
+    try {
+      const subs = (await repo.listSubscriptions(netParsed?.data)).map((s) => ({
+        ...s,
+        sinkConfig: redactSinkConfig(s.sinkConfig),
+      }));
+      res.json({ success: true, data: subs });
+    } catch (err) {
+      next(err);
+    }
   });
 
-  app.post("/api/v1/subscriptions", requireApiKey, (req, res, next) => {
+  app.post("/api/v1/subscriptions", requireApiKey, async (req, res, next) => {
     const parsed = createSubSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
@@ -231,7 +294,7 @@ export function createApp({
       return;
     }
     try {
-      const created = repo.createSubscription({
+      const created = await repo.createSubscription({
         ...parsed.data,
         sinkConfig: encryptSinkConfig(parsed.data.sinkConfig, config.CONFIG_ENCRYPTION_KEY),
       });
@@ -244,7 +307,7 @@ export function createApp({
     }
   });
 
-  app.patch("/api/v1/subscriptions/:id", requireApiKey, (req, res, next) => {
+  app.patch("/api/v1/subscriptions/:id", requireApiKey, async (req, res, next) => {
     const parsed = updateSubSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
@@ -261,7 +324,7 @@ export function createApp({
             sinkConfig: encryptSinkConfig(parsed.data.sinkConfig, config.CONFIG_ENCRYPTION_KEY),
           }
         : parsed.data;
-      const updated = repo.updateSubscription(String(req.params.id), updatePayload);
+      const updated = await repo.updateSubscription(String(req.params.id), updatePayload);
       if (!updated) {
         res.status(404).json({ success: false, error: "Subscription not found" });
         return;
@@ -275,24 +338,28 @@ export function createApp({
     }
   });
 
-  app.delete("/api/v1/subscriptions/:id", requireApiKey, (req, res) => {
-    const deleted = repo.deleteSubscription(String(req.params.id));
-    if (!deleted) {
-      res.status(404).json({ success: false, error: "Subscription not found" });
-      return;
+  app.delete("/api/v1/subscriptions/:id", requireApiKey, async (req, res, next) => {
+    try {
+      const deleted = await repo.deleteSubscription(String(req.params.id));
+      if (!deleted) {
+        res.status(404).json({ success: false, error: "Subscription not found" });
+        return;
+      }
+      res.status(204).send();
+    } catch (err) {
+      next(err);
     }
-    res.status(204).send();
   });
 
   app.post("/api/v1/subscriptions/:id/test", requireApiKey, async (req, res, next) => {
-    const sub = repo.getSubscription(String(req.params.id));
-    if (!sub) {
-      res.status(404).json({ success: false, error: "Subscription not found" });
-      return;
-    }
     try {
+      const sub = await repo.getSubscription(String(req.params.id));
+      if (!sub) {
+        res.status(404).json({ success: false, error: "Subscription not found" });
+        return;
+      }
       const syntheticId = `test-${crypto.randomUUID()}`;
-      repo.enqueueDelivery({
+      await repo.enqueueDelivery({
         subscriptionId: sub.id,
         eventId: syntheticId,
         maxRetries: 1,
@@ -328,24 +395,28 @@ export function createApp({
     }
   });
 
-  app.get("/api/v1/events", (req, res) => {
+  app.get("/api/v1/events", requireApiKey, async (req, res, next) => {
     const netParsed = req.query.network ? networkSchema.safeParse(req.query.network) : null;
     if (netParsed && !netParsed.success) {
       res.status(400).json({ success: false, error: "Invalid network filter" });
       return;
     }
-    const events = repo.listEvents({
-      network: netParsed?.data,
-      contractId: typeof req.query.contractId === "string" ? req.query.contractId : undefined,
-      startLedger: req.query.startLedger ? Number(req.query.startLedger) : undefined,
-      endLedger: req.query.endLedger ? Number(req.query.endLedger) : undefined,
-      limit: req.query.limit ? Number(req.query.limit) : 50,
-    });
-    res.json({ success: true, data: events });
+    try {
+      const events = await repo.listEvents({
+        network: netParsed?.data,
+        contractId: typeof req.query.contractId === "string" ? req.query.contractId : undefined,
+        startLedger: req.query.startLedger ? Number(req.query.startLedger) : undefined,
+        endLedger: req.query.endLedger ? Number(req.query.endLedger) : undefined,
+        limit: req.query.limit ? Number(req.query.limit) : 50,
+      });
+      res.json({ success: true, data: events });
+    } catch (err) {
+      next(err);
+    }
   });
 
-  // Replay stored events into a subscription's delivery outbox
-  app.post("/api/v1/replays", requireApiKey, (req, res) => {
+  // Replay stored events or backfill from RPC/archive into a subscription's delivery outbox
+  app.post("/api/v1/replays", requireApiKey, async (req, res, next) => {
     const parsed = replaySchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
@@ -355,50 +426,108 @@ export function createApp({
       });
       return;
     }
-    const sub = repo.getSubscription(parsed.data.subscriptionId);
-    if (!sub) {
-      res.status(404).json({ success: false, error: "Subscription not found" });
+    try {
+      const sub = await repo.getSubscription(parsed.data.subscriptionId);
+      if (!sub) {
+        res.status(404).json({ success: false, error: "Subscription not found" });
+        return;
+      }
+
+      if (parsed.data.source !== "local") {
+        const result = await activeBackfiller.backfill({
+          network: parsed.data.network,
+          startLedger: parsed.data.startLedger,
+          endLedger: parsed.data.endLedger ?? parsed.data.startLedger,
+          subscriptionId: sub.id,
+          source: parsed.data.source,
+          limit: parsed.data.limit,
+        });
+        res.json({ success: true, data: result });
+        return;
+      }
+
+      const stored = await repo.listEvents({
+        network: parsed.data.network,
+        startLedger: parsed.data.startLedger,
+        endLedger: parsed.data.endLedger,
+        limit: parsed.data.limit ?? 200,
+      });
+      let replayed = 0;
+      for (const event of stored) {
+        if (!matchesEventFilter(event, sub.filter)) continue;
+        const entry = await repo.enqueueDelivery({
+          subscriptionId: sub.id,
+          eventId: `${event.id}:replay:${Date.now()}`,
+          payload: event,
+          maxRetries: config.MAX_DELIVERY_RETRIES,
+        });
+        if (entry) replayed += 1;
+      }
+      res.json({ success: true, data: { scanned: stored.length, enqueued: replayed } });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Backfill historical ledgers from Soroban RPC or Galexie/ledger archive
+  app.post("/api/v1/backfills", requireApiKey, async (req, res, next) => {
+    const parsed = backfillSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        success: false,
+        error: "Invalid backfill payload",
+        details: parsed.error.issues,
+      });
       return;
     }
-    const stored = repo.listEvents({
-      network: parsed.data.network,
-      startLedger: parsed.data.startLedger,
-      endLedger: parsed.data.endLedger,
-      limit: parsed.data.limit ?? 200,
-    });
-    let replayed = 0;
-    for (const event of stored) {
-      if (!matchesEventFilter(event, sub.filter)) continue;
-      const entry = repo.enqueueDelivery({
-        subscriptionId: sub.id,
-        eventId: `${event.id}:replay:${Date.now()}`,
-        payload: event,
-        maxRetries: config.MAX_DELIVERY_RETRIES,
-      });
-      if (entry) replayed += 1;
+    try {
+      const result = await activeBackfiller.backfill(parsed.data);
+      res.json({ success: true, data: result });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg === "Subscription not found") {
+        res.status(404).json({ success: false, error: msg });
+        return;
+      }
+      if (
+        msg.includes("endLedger") ||
+        msg.includes("ARCHIVE_BASE_URL") ||
+        msg.includes("cannot exceed")
+      ) {
+        res.status(400).json({ success: false, error: msg });
+        return;
+      }
+      next(err);
     }
-    res.json({ success: true, data: { scanned: stored.length, enqueued: replayed } });
   });
 
   // Deliveries & DLQ
-  app.get("/api/v1/deliveries/dlq", (_req, res) => {
-    res.json({ success: true, data: repo.listDeadLetterDeliveries(50) });
+  app.get("/api/v1/deliveries/dlq", requireApiKey, async (_req, res, next) => {
+    try {
+      res.json({ success: true, data: await repo.listDeadLetterDeliveries(50) });
+    } catch (err) {
+      next(err);
+    }
   });
 
-  app.post("/api/v1/deliveries/dlq/:id/retry", requireApiKey, async (req, res) => {
-    const retried = repo.retryDeadLetterDelivery(String(req.params.id));
-    if (!retried) {
-      res.status(404).json({ success: false, error: "Dead-letter delivery not found" });
-      return;
+  app.post("/api/v1/deliveries/dlq/:id/retry", requireApiKey, async (req, res, next) => {
+    try {
+      const retried = await repo.retryDeadLetterDelivery(String(req.params.id));
+      if (!retried) {
+        res.status(404).json({ success: false, error: "Dead-letter delivery not found" });
+        return;
+      }
+      if (req.query.flush === "true") {
+        await activeDispatcher.flushDue(10);
+      }
+      res.json({ success: true, data: retried });
+    } catch (err) {
+      next(err);
     }
-    if (req.query.flush === "true") {
-      await activeDispatcher.flushDue(10);
-    }
-    res.json({ success: true, data: retried });
   });
 
   // Live Server-Sent Events (SSE) stream
-  app.get("/api/v1/stream/events", (req, res) => {
+  app.get("/api/v1/stream/events", requireApiKey, (req, res) => {
     const netParsed = req.query.network ? networkSchema.safeParse(req.query.network) : null;
     if (netParsed && !netParsed.success) {
       res.status(400).json({ success: false, error: "Invalid network filter" });
@@ -446,7 +575,7 @@ export function createApp({
   // Error handler
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     const message = err instanceof Error ? err.message : "Internal server error";
-    if (message.includes("UNIQUE constraint failed")) {
+    if (message.includes("UNIQUE constraint failed") || message.includes("duplicate key value")) {
       res.status(409).json({ success: false, error: "Resource already exists" });
       return;
     }
