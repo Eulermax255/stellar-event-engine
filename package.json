@@ -55,7 +55,7 @@
     "@types/pg": "^8.23.1",
     "@types/supertest": "^6.0.0",
     "@types/ws": "^8.18.2",
-    "eslint": "^9.39.0",
+    "eslint": "^10.17.0",
     "eslint-config-prettier": "^10.1.8",
     "jest": "^30.4.0",
     "prettier": "^3.8.3",
