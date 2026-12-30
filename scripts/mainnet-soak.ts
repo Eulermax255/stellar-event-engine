@@ -61,9 +61,7 @@ async function main(): Promise<void> {
   let totalErrors = 0;
 
   const deadline = Date.now() + durationSec * 1000;
-  console.log(
-    `Starting Mainnet soak test from ledger ${latestLedger - 10} for ${durationSec}s...`,
-  );
+  console.log(`Starting Mainnet soak test from ledger ${latestLedger - 10} for ${durationSec}s...`);
 
   while (Date.now() < deadline) {
     const summary = await poller.runOnce();

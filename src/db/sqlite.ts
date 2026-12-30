@@ -234,8 +234,7 @@ export class SqliteRepository implements EventEngineRepository {
 
   async getSubscription(id: string): Promise<Subscription | null> {
     const row = this.db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(id) as
-      | SubscriptionRow
-      | undefined;
+      SubscriptionRow | undefined;
     return row ? mapSubscription(row) : null;
   }
 
@@ -250,7 +249,10 @@ export class SqliteRepository implements EventEngineRepository {
     return rows.map(mapSubscription);
   }
 
-  async updateSubscription(id: string, input: UpdateSubscriptionInput): Promise<Subscription | null> {
+  async updateSubscription(
+    id: string,
+    input: UpdateSubscriptionInput,
+  ): Promise<Subscription | null> {
     const existing = await this.getSubscription(id);
     if (!existing) return null;
     const now = new Date().toISOString();
@@ -280,8 +282,7 @@ export class SqliteRepository implements EventEngineRepository {
 
   async getCursor(network: StellarNetwork): Promise<NetworkCursor | null> {
     const row = this.db.prepare("SELECT * FROM cursors WHERE network = ?").get(network) as
-      | CursorRow
-      | undefined;
+      CursorRow | undefined;
     return row ? mapCursor(row) : null;
   }
 

@@ -15,7 +15,11 @@ describe("EventBackfiller", () => {
         sinkConfig: { url: "https://example.com/hook" },
       });
 
-      const rpcPool = new RpcPool({ testnet: ["https://mock.example"], mainnet: [], futurenet: [] });
+      const rpcPool = new RpcPool({
+        testnet: ["https://mock.example"],
+        mainnet: [],
+        futurenet: [],
+      });
       jest.spyOn(rpcPool, "execute").mockResolvedValueOnce({
         latestLedger: 2000,
         oldestLedger: 1000,

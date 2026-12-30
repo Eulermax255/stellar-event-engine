@@ -91,13 +91,9 @@ describe("stellar-event-engine API", () => {
       expect((await request(app).get("/api/v1/deliveries/dlq")).status).toBe(401);
       expect((await request(app).get("/api/v1/stream/events")).status).toBe(401);
       expect((await request(app).post("/api/v1/subscriptions").send(payload)).status).toBe(401);
-      expect(
-        (
-          await request(app)
-            .get("/api/v1/events")
-            .set("x-api-key", "api-secret")
-        ).status,
-      ).toBe(200);
+      expect((await request(app).get("/api/v1/events").set("x-api-key", "api-secret")).status).toBe(
+        200,
+      );
       expect(
         (
           await request(app)

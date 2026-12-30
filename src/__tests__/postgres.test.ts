@@ -49,7 +49,9 @@ describe("PostgresRepository", () => {
       if (text.includes("UPDATE subscriptions SET")) return { rows: [subRow], rowCount: 1 };
       if (text.includes("SELECT * FROM cursors"))
         return {
-          rows: [{ network: "testnet", last_ledger: 500, paging_token: "tok-500", updated_at: now }],
+          rows: [
+            { network: "testnet", last_ledger: 500, paging_token: "tok-500", updated_at: now },
+          ],
           rowCount: 1,
         };
       if (text.includes("INSERT INTO delivery_outbox")) return { rows: [outboxRow], rowCount: 1 };

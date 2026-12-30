@@ -13,7 +13,7 @@ export const NETWORK_PASSPHRASES: Record<StellarNetwork, string> = {
 
 export const DEFAULT_RPC_URLS: Record<StellarNetwork, string[]> = {
   testnet: ["https://soroban-testnet.stellar.org"],
-  mainnet: ["https://soroban.stellar.org"],
+  mainnet: ["https://mainnet.sorobanrpc.com"],
   futurenet: ["https://rpc-futurenet.stellar.org"],
 };
 
