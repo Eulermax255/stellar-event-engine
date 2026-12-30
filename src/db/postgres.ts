@@ -18,10 +18,18 @@ export interface PgQueryResult<R = Record<string, unknown>> {
   rowCount: number | null;
 }
 
+export interface PgClientLike {
+  query<R = Record<string, unknown>>(text: string, values?: unknown[]): Promise<PgQueryResult<R>>;
+  release(): void;
+}
+
 export interface PgPoolLike {
   query<R = Record<string, unknown>>(text: string, values?: unknown[]): Promise<PgQueryResult<R>>;
+  connect?(): Promise<PgClientLike>;
   end(): Promise<void>;
 }
+
+const POLL_ADVISORY_LOCK_KEY = 88421094123;
 
 export const POSTGRES_MIGRATION_SQL = `
 CREATE TABLE IF NOT EXISTS subscriptions (
@@ -399,6 +407,49 @@ export class PostgresRepository implements EventEngineRepository {
       [now, limit],
     );
     return res.rows.map(mapOutbox);
+  }
+
+  async claimDueDeliveries(limit = 50, leaseMs = 60_000): Promise<DeliveryOutboxEntry[]> {
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    const leaseUntilIso = new Date(now + leaseMs).toISOString();
+    const res = await this.pool.query<Record<string, unknown>>(
+      `UPDATE delivery_outbox
+       SET next_retry_at = $1, updated_at = $2
+       WHERE id IN (
+         SELECT id FROM delivery_outbox
+         WHERE status = 'pending' AND next_retry_at <= $2
+         ORDER BY created_at ASC
+         LIMIT $3
+         FOR UPDATE SKIP LOCKED
+       )
+       RETURNING *`,
+      [leaseUntilIso, nowIso, limit],
+    );
+    return res.rows.map(mapOutbox);
+  }
+
+  async withPollLock<T>(fn: () => Promise<T>): Promise<T | null> {
+    const client = this.pool.connect ? await this.pool.connect() : null;
+    const executor = client ?? this.pool;
+    try {
+      const lockRes = await executor.query<{ locked: boolean }>(
+        "SELECT pg_try_advisory_lock($1) AS locked",
+        [POLL_ADVISORY_LOCK_KEY],
+      );
+      if (!lockRes.rows[0]?.locked) {
+        return null;
+      }
+      try {
+        return await fn();
+      } finally {
+        await executor
+          .query("SELECT pg_advisory_unlock($1)", [POLL_ADVISORY_LOCK_KEY])
+          .catch(() => undefined);
+      }
+    } finally {
+      client?.release();
+    }
   }
 
   async markDelivered(id: string): Promise<void> {

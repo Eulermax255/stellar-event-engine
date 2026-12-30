@@ -13,13 +13,30 @@ export function requestIdMiddleware(req: Request, res: Response, next: NextFunct
 export interface RateLimiterOptions {
   windowMs: number;
   maxRequests: number;
+  maxEntries?: number;
 }
 
 /**
- * Lightweight sliding-window in-memory rate limiter middleware.
+ * Lightweight sliding-window in-memory rate limiter middleware with periodic
+ * expired-bucket eviction and bounded map size.
  */
 export function createRateLimiter(options: RateLimiterOptions) {
   const buckets = new Map<string, { count: number; resetAt: number }>();
+  const maxEntries = Math.max(1, options.maxEntries ?? 10_000);
+
+  const sweepExpired = (now: number) => {
+    for (const [key, entry] of buckets) {
+      if (entry.resetAt <= now) {
+        buckets.delete(key);
+      }
+    }
+  };
+
+  const cleanupTimer = setInterval(
+    () => sweepExpired(Date.now()),
+    Math.max(options.windowMs, 30_000),
+  );
+  cleanupTimer.unref?.();
 
   return (req: Request, res: Response, next: NextFunction): void => {
     if (req.path === "/api/v1/health/live" || req.path === "/api/v1/health/ready") {
@@ -32,6 +49,15 @@ export function createRateLimiter(options: RateLimiterOptions) {
     let bucket = buckets.get(key);
 
     if (!bucket || bucket.resetAt <= now) {
+      if (!bucket && buckets.size >= maxEntries) {
+        sweepExpired(now);
+        if (buckets.size >= maxEntries) {
+          const oldestKey = buckets.keys().next().value;
+          if (oldestKey !== undefined) {
+            buckets.delete(oldestKey);
+          }
+        }
+      }
       bucket = { count: 0, resetAt: now + options.windowMs };
       buckets.set(key, bucket);
     }

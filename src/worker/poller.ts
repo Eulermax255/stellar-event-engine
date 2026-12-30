@@ -98,111 +98,119 @@ export class EventPoller {
     };
 
     try {
-      const allSubs = (await this.repo.listSubscriptions()).filter((s) => s.enabled);
+      const executePoll = async (): Promise<PollEventsSummary> => {
+        const allSubs = (await this.repo.listSubscriptions()).filter((s) => s.enabled);
 
-      for (const network of STELLAR_NETWORKS) {
-        const netSubs = allSubs.filter((s) => s.network === network);
-        if (netSubs.length === 0 && !this.hub.hasSubscribersForNetwork(network)) continue;
+        for (const network of STELLAR_NETWORKS) {
+          const netSubs = allSubs.filter((s) => s.network === network);
+          if (netSubs.length === 0 && !this.hub.hasSubscribersForNetwork(network)) continue;
 
-        try {
-          const rpcFilters = buildRpcEventFilters(
-            netSubs,
-            this.hub.hasUnfilteredSubscribersForNetwork(network),
-          );
-          const limit = this.options.maxEventsPerPoll ?? 100;
-          const maxPages = this.options.maxPagesPerPoll ?? 10;
+          try {
+            const rpcFilters = buildRpcEventFilters(
+              netSubs,
+              this.hub.hasUnfilteredSubscribersForNetwork(network),
+            );
+            const limit = this.options.maxEventsPerPoll ?? 100;
+            const maxPages = this.options.maxPagesPerPoll ?? 10;
 
-          let cursor = await this.repo.getCursor(network);
-          let pagingToken = cursor?.pagingToken ?? null;
-          let lastLedger = cursor?.lastLedger;
+            let cursor = await this.repo.getCursor(network);
+            let pagingToken = cursor?.pagingToken ?? null;
+            let lastLedger = cursor?.lastLedger;
 
-          for (let page = 0; page < maxPages; page += 1) {
-            let response: rpc.Api.GetEventsResponse;
-            try {
-              response = await this.fetchEventsPage(network, {
-                pagingToken,
-                lastLedger,
-                filters: rpcFilters,
-                limit,
-              });
-            } catch (err) {
-              if ((pagingToken || lastLedger !== undefined) && isExpiredCursorError(err)) {
-                summary.cursorResets += 1;
-                this.options.onCursorReset?.(network);
-                const latestLedger = await this.rpcPool.execute(
-                  network,
-                  async (server) => (await server.getLatestLedger()).sequence,
-                );
-                logger.warn(
-                  { network, previousLedger: lastLedger, latestLedger },
-                  "Soroban RPC cursor expired outside retention window; resetting to latest ledger",
-                );
-                pagingToken = null;
-                lastLedger = latestLedger - 1;
-                cursor = await this.repo.setCursor(network, latestLedger, null);
+            for (let page = 0; page < maxPages; page += 1) {
+              let response: rpc.Api.GetEventsResponse;
+              try {
                 response = await this.fetchEventsPage(network, {
-                  pagingToken: null,
+                  pagingToken,
                   lastLedger,
                   filters: rpcFilters,
                   limit,
                 });
-              } else {
-                throw err;
+              } catch (err) {
+                if ((pagingToken || lastLedger !== undefined) && isExpiredCursorError(err)) {
+                  summary.cursorResets += 1;
+                  this.options.onCursorReset?.(network);
+                  const latestLedger = await this.rpcPool.execute(
+                    network,
+                    async (server) => (await server.getLatestLedger()).sequence,
+                  );
+                  logger.warn(
+                    { network, previousLedger: lastLedger, latestLedger },
+                    "Soroban RPC cursor expired outside retention window; resetting to latest ledger",
+                  );
+                  pagingToken = null;
+                  lastLedger = latestLedger - 1;
+                  cursor = await this.repo.setCursor(network, latestLedger, null);
+                  response = await this.fetchEventsPage(network, {
+                    pagingToken: null,
+                    lastLedger,
+                    filters: rpcFilters,
+                    limit,
+                  });
+                } else {
+                  throw err;
+                }
               }
-            }
 
-            summary.pages += 1;
-            let highestLedger = cursor?.lastLedger ?? response.latestLedger;
+              summary.pages += 1;
+              let highestLedger = cursor?.lastLedger ?? response.latestLedger;
 
-            for (const rawEvent of response.events) {
-              const event = normalizeRpcEvent(network, rawEvent);
-              if (this.options.enricher) {
-                event.enriched = await this.options.enricher.enrich(event);
+              for (const rawEvent of response.events) {
+                const event = normalizeRpcEvent(network, rawEvent);
+                if (this.options.enricher) {
+                  event.enriched = await this.options.enricher.enrich(event);
+                }
+                highestLedger = Math.max(highestLedger, event.ledger);
+
+                const isNew = await this.repo.saveEvent(event);
+                if (!isNew) continue;
+
+                summary.ingested += 1;
+                this.hub.publish(event);
+
+                for (const sub of netSubs) {
+                  if (!matchesEventFilter(event, sub.filter)) continue;
+                  const enqueued = await this.repo.enqueueDelivery({
+                    subscriptionId: sub.id,
+                    eventId: event.id,
+                    payload: event,
+                    maxRetries: this.options.maxDeliveryRetries ?? 5,
+                  });
+                  if (enqueued) summary.enqueued += 1;
+                }
               }
-              highestLedger = Math.max(highestLedger, event.ledger);
 
-              const isNew = await this.repo.saveEvent(event);
-              if (!isNew) continue;
+              const nextToken = response.cursor ?? pagingToken ?? null;
+              cursor = await this.repo.setCursor(network, highestLedger, nextToken);
+              lastLedger = highestLedger;
 
-              summary.ingested += 1;
-              this.hub.publish(event);
-
-              for (const sub of netSubs) {
-                if (!matchesEventFilter(event, sub.filter)) continue;
-                const enqueued = await this.repo.enqueueDelivery({
-                  subscriptionId: sub.id,
-                  eventId: event.id,
-                  payload: event,
-                  maxRetries: this.options.maxDeliveryRetries ?? 5,
-                });
-                if (enqueued) summary.enqueued += 1;
+              if (
+                response.events.length < limit ||
+                !response.cursor ||
+                response.cursor === pagingToken
+              ) {
+                break;
               }
+              pagingToken = response.cursor;
             }
-
-            const nextToken = response.cursor ?? pagingToken ?? null;
-            cursor = await this.repo.setCursor(network, highestLedger, nextToken);
-            lastLedger = highestLedger;
-
-            if (
-              response.events.length < limit ||
-              !response.cursor ||
-              response.cursor === pagingToken
-            ) {
-              break;
-            }
-            pagingToken = response.cursor;
+          } catch (err) {
+            const message = err instanceof Error ? err.message : "Unknown RPC error";
+            summary.errors.push({ network, message });
+            logger.error({ err, network }, "Failed to poll Soroban events for network");
           }
-        } catch (err) {
-          const message = err instanceof Error ? err.message : "Unknown RPC error";
-          summary.errors.push({ network, message });
-          logger.error({ err, network }, "Failed to poll Soroban events for network");
         }
-      }
 
-      if (summary.ingested > 0 && this.options.historyLimit) {
-        await this.repo.pruneEvents(this.options.historyLimit);
+        if (summary.ingested > 0 && this.options.historyLimit) {
+          await this.repo.pruneEvents(this.options.historyLimit);
+        }
+        return summary;
+      };
+
+      if (this.repo.withPollLock) {
+        const lockedResult = await this.repo.withPollLock(executePoll);
+        return lockedResult ?? summary;
       }
-      return summary;
+      return await executePoll();
     } finally {
       this.inFlight = false;
     }

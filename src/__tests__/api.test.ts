@@ -106,4 +106,42 @@ describe("stellar-event-engine API", () => {
       await repo.close();
     }
   });
+
+  it("validates sinkConfig per sinkType on create and update", async () => {
+    const { app, repo } = buildServer();
+    try {
+      const badWebhook = await request(app)
+        .post("/api/v1/subscriptions")
+        .send({
+          name: "bad-wh",
+          network: "testnet",
+          filter: {},
+          sinkType: "webhook",
+          sinkConfig: { url: "ftp://invalid.example" },
+        });
+      expect(badWebhook.status).toBe(400);
+
+      const badSlack = await request(app).post("/api/v1/subscriptions").send({
+        name: "bad-slack",
+        network: "testnet",
+        filter: {},
+        sinkType: "slack",
+        sinkConfig: {},
+      });
+      expect(badSlack.status).toBe(400);
+
+      const badRedis = await request(app)
+        .post("/api/v1/subscriptions")
+        .send({
+          name: "bad-redis",
+          network: "testnet",
+          filter: {},
+          sinkType: "redis",
+          sinkConfig: { channel: "" },
+        });
+      expect(badRedis.status).toBe(400);
+    } finally {
+      await repo.close();
+    }
+  });
 });

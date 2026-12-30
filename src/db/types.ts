@@ -122,6 +122,7 @@ export interface EventEngineRepository {
     maxRetries: number;
   }): Promise<DeliveryOutboxEntry | null>;
   listDueDeliveries(limit?: number): Promise<DeliveryOutboxEntry[]>;
+  claimDueDeliveries(limit?: number, leaseMs?: number): Promise<DeliveryOutboxEntry[]>;
   markDelivered(id: string): Promise<void>;
   markDeliveryFailure(
     id: string,
@@ -131,6 +132,9 @@ export interface EventEngineRepository {
   ): Promise<void>;
   listDeadLetterDeliveries(limit?: number): Promise<DeliveryOutboxEntry[]>;
   retryDeadLetterDelivery(id: string): Promise<DeliveryOutboxEntry | null>;
+
+  // Multi-replica coordination
+  withPollLock?<T>(fn: () => Promise<T>): Promise<T | null>;
 
   // Lifecycle
   ping(): Promise<boolean>;

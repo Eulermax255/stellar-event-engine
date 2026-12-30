@@ -424,6 +424,36 @@ export class SqliteRepository implements EventEngineRepository {
     return rows.map(mapOutbox);
   }
 
+  async claimDueDeliveries(limit = 50, leaseMs = 60_000): Promise<DeliveryOutboxEntry[]> {
+    const claimTx = this.db.transaction((batchLimit: number, leaseDurationMs: number) => {
+      const now = Date.now();
+      const nowIso = new Date(now).toISOString();
+      const leaseUntilIso = new Date(now + leaseDurationMs).toISOString();
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM delivery_outbox
+           WHERE status = 'pending' AND next_retry_at <= ?
+           ORDER BY created_at ASC LIMIT ?`,
+        )
+        .all(nowIso, batchLimit) as OutboxRow[];
+
+      const bumpStmt = this.db.prepare(
+        `UPDATE delivery_outbox SET next_retry_at = ?, updated_at = ? WHERE id = ?`,
+      );
+      for (const row of rows) {
+        bumpStmt.run(leaseUntilIso, nowIso, row.id);
+      }
+      return rows.map((row) =>
+        mapOutbox({ ...row, next_retry_at: leaseUntilIso, updated_at: nowIso }),
+      );
+    });
+    return claimTx(limit, leaseMs);
+  }
+
+  async withPollLock<T>(fn: () => Promise<T>): Promise<T | null> {
+    return fn();
+  }
+
   async markDelivered(id: string): Promise<void> {
     const now = new Date().toISOString();
     this.db

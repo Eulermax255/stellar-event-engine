@@ -15,15 +15,22 @@ components:
       type: apiKey
       in: header
       name: x-api-key
+  responses:
+    BadRequest:
+      description: Invalid request payload or query parameters
+    Unauthorized:
+      description: Missing or invalid API key
 paths:
   /api/v1/health/live:
     get:
+      operationId: getHealthLive
       summary: Liveness probe
       responses:
         "200":
           description: Service is alive
   /api/v1/health/ready:
     get:
+      operationId: getHealthReady
       summary: Readiness probe
       responses:
         "200":
@@ -32,37 +39,53 @@ paths:
           description: Database unavailable
   /metrics:
     get:
+      operationId: getMetrics
       summary: Prometheus metrics
       responses:
         "200":
           description: Prometheus exposition format
   /api/v1/rpc/status:
     get:
+      operationId: getRpcStatus
       summary: Per-network RPC pool health
       responses:
         "200":
           description: RPC pool health status
+        "401":
+          $ref: "#/components/responses/Unauthorized"
   /api/v1/cursors:
     get:
+      operationId: listCursors
       summary: List per-network polling cursors
       responses:
         "200":
           description: Network cursors
+        "401":
+          $ref: "#/components/responses/Unauthorized"
   /api/v1/subscriptions:
     get:
+      operationId: listSubscriptions
       summary: List event subscriptions (secrets redacted)
       responses:
         "200":
           description: Subscriptions
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
     post:
+      operationId: createSubscription
       summary: Create an event subscription
       responses:
         "201":
           description: Created subscription
         "400":
-          description: Invalid payload
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
   /api/v1/subscriptions/{id}:
     patch:
+      operationId: updateSubscription
       summary: Update a subscription
       parameters:
         - name: id
@@ -73,9 +96,14 @@ paths:
       responses:
         "200":
           description: Updated subscription
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           description: Not found
     delete:
+      operationId: deleteSubscription
       summary: Delete a subscription
       parameters:
         - name: id
@@ -86,10 +114,13 @@ paths:
       responses:
         "204":
           description: Deleted
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           description: Not found
   /api/v1/subscriptions/{id}/test:
     post:
+      operationId: testSubscription
       summary: Enqueue and dispatch a synthetic test event for a subscription
       parameters:
         - name: id
@@ -100,46 +131,68 @@ paths:
       responses:
         "200":
           description: Synthetic test event dispatch summary
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           description: Not found
   /api/v1/polls/run:
     post:
+      operationId: runPoll
       summary: Trigger an immediate event poll cycle
       responses:
         "200":
           description: Poll summary
+        "401":
+          $ref: "#/components/responses/Unauthorized"
   /api/v1/events:
     get:
+      operationId: listEvents
       summary: Query stored Soroban events
       responses:
         "200":
           description: Matching events
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
   /api/v1/replays:
     post:
+      operationId: replayEvents
       summary: Replay stored events (or backfill from rpc/archive) into a subscription
       responses:
         "200":
           description: Replay summary
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           description: Subscription not found
   /api/v1/backfills:
     post:
+      operationId: backfillEvents
       summary: Backfill historical Soroban events from RPC or ledger archive
       responses:
         "200":
           description: Backfill summary
         "400":
-          description: Invalid payload or archive not configured
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           description: Subscription not found
   /api/v1/deliveries/dlq:
     get:
+      operationId: listDeadLetterDeliveries
       summary: List dead-lettered deliveries
       responses:
         "200":
           description: DLQ entries
+        "401":
+          $ref: "#/components/responses/Unauthorized"
   /api/v1/deliveries/dlq/{id}/retry:
     post:
+      operationId: retryDeadLetterDelivery
       summary: Reset a dead-lettered delivery back to pending
       parameters:
         - name: id
@@ -150,11 +203,18 @@ paths:
       responses:
         "200":
           description: Requeued delivery
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           description: Not found
   /api/v1/stream/events:
     get:
+      operationId: streamEvents
       summary: Live Server-Sent Events stream of matching Soroban events
       responses:
         "200":
           description: text/event-stream
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"

@@ -57,6 +57,9 @@ describe("PostgresRepository", () => {
       if (text.includes("INSERT INTO delivery_outbox")) return { rows: [outboxRow], rowCount: 1 };
       if (text.includes("UPDATE delivery_outbox") && text.includes("RETURNING *"))
         return { rows: [outboxRow], rowCount: 1 };
+      if (text.includes("SELECT pg_try_advisory_lock"))
+        return { rows: [{ locked: true }], rowCount: 1 };
+      if (text.includes("SELECT pg_advisory_unlock")) return { rows: [], rowCount: 1 };
       if (text.includes("SELECT * FROM delivery_outbox")) return { rows: [outboxRow], rowCount: 1 };
       if (text.includes("SELECT COUNT(*) AS cnt FROM events"))
         return { rows: [{ cnt: "120" }], rowCount: 1 };
@@ -97,6 +100,8 @@ describe("PostgresRepository", () => {
     });
     expect(enqueued?.idempotencyKey).toBe("sub-1:ev-1");
     expect(await repo.listDueDeliveries()).toHaveLength(1);
+    expect(await repo.claimDueDeliveries()).toHaveLength(1);
+    expect(await repo.withPollLock(async () => "ok")).toBe("ok");
     await repo.markDelivered("out-1");
     await repo.markDeliveryFailure("out-1", "timeout", 1000, false);
     expect(await repo.listDeadLetterDeliveries()).toHaveLength(1);

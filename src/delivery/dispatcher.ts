@@ -70,7 +70,7 @@ export class DeliveryDispatcher {
 
   async flushDue(limit = 50): Promise<DispatchSummary> {
     const summary: DispatchSummary = { attempted: 0, delivered: 0, retried: 0, deadLettered: 0 };
-    const due = await this.repo.listDueDeliveries(limit);
+    const due = await this.repo.claimDueDeliveries(limit);
 
     for (const item of due) {
       summary.attempted += 1;

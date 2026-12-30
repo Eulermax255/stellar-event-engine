@@ -30,6 +30,47 @@ const filterSchema = z
   })
   .strict();
 
+const httpUrlSchema = z
+  .string()
+  .url()
+  .refine((u) => u.startsWith("http://") || u.startsWith("https://"), {
+    message: "URL must use http:// or https://",
+  });
+
+const webhookSinkConfigSchema = z
+  .object({
+    url: httpUrlSchema,
+    secret: z.string().min(1).optional(),
+  })
+  .passthrough();
+
+const slackSinkConfigSchema = z
+  .object({
+    webhookUrl: httpUrlSchema,
+  })
+  .passthrough();
+
+const redisSinkConfigSchema = z
+  .object({
+    channel: z.string().trim().min(1),
+    mode: z.enum(["pubsub", "stream"]).optional(),
+  })
+  .passthrough();
+
+function validateSinkConfig(
+  sinkType: z.infer<typeof sinkTypeSchema>,
+  sinkConfig: Record<string, unknown>,
+) {
+  switch (sinkType) {
+    case "webhook":
+      return webhookSinkConfigSchema.safeParse(sinkConfig);
+    case "slack":
+      return slackSinkConfigSchema.safeParse(sinkConfig);
+    case "redis":
+      return redisSinkConfigSchema.safeParse(sinkConfig);
+  }
+}
+
 const createSubSchema = z
   .object({
     name: z.string().trim().min(1).max(120),
@@ -293,6 +334,15 @@ export function createApp({
       });
       return;
     }
+    const sinkCheck = validateSinkConfig(parsed.data.sinkType, parsed.data.sinkConfig);
+    if (!sinkCheck.success) {
+      res.status(400).json({
+        success: false,
+        error: "Invalid sinkConfig for sinkType",
+        details: sinkCheck.error.issues,
+      });
+      return;
+    }
     try {
       const created = await repo.createSubscription({
         ...parsed.data,
@@ -318,13 +368,32 @@ export function createApp({
       return;
     }
     try {
+      const id = String(req.params.id);
+      if (parsed.data.sinkType || parsed.data.sinkConfig) {
+        const existing = await repo.getSubscription(id);
+        if (!existing) {
+          res.status(404).json({ success: false, error: "Subscription not found" });
+          return;
+        }
+        const effectiveType = parsed.data.sinkType ?? existing.sinkType;
+        const effectiveConfig = parsed.data.sinkConfig ?? existing.sinkConfig;
+        const sinkCheck = validateSinkConfig(effectiveType, effectiveConfig);
+        if (!sinkCheck.success) {
+          res.status(400).json({
+            success: false,
+            error: "Invalid sinkConfig for sinkType",
+            details: sinkCheck.error.issues,
+          });
+          return;
+        }
+      }
       const updatePayload = parsed.data.sinkConfig
         ? {
             ...parsed.data,
             sinkConfig: encryptSinkConfig(parsed.data.sinkConfig, config.CONFIG_ENCRYPTION_KEY),
           }
         : parsed.data;
-      const updated = await repo.updateSubscription(String(req.params.id), updatePayload);
+      const updated = await repo.updateSubscription(id, updatePayload);
       if (!updated) {
         res.status(404).json({ success: false, error: "Subscription not found" });
         return;
